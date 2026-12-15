@@ -75,7 +75,7 @@ class DeepSeekAPI:
             'origin': 'https://chat.deepseek.com',
             'referer': 'https://chat.deepseek.com/',
             'user-agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/132.0.0.0 Safari/537.36',
-            'x-app-version': '20241129.1',
+            'x-client-platform': 'web', 'x-client-version': '2.7.0', 'x-client-bundle-id': 'com.deepseek.chat', 'x-app-version': '20241129.1',
             'x-client-locale': 'en_US',
             'x-client-platform': 'web',
             'x-client-version': '1.0.0-always',
@@ -177,7 +177,7 @@ class DeepSeekAPI:
                 '/chat_session/create',
                 {'character_id': None}
             )
-            return response['data']['biz_data']['id']
+            return (response['data']['biz_data'].get('chat_session') or response['data']['biz_data'])['id']
         except KeyError:
             raise APIError("Invalid session creation response format from server")
 

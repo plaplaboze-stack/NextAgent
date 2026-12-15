@@ -3,3 +3,8 @@ wasmtime
 numpy
 nodriver
 drissionpage
+playwright
+python-pptx
+mss
+pillow
+certifi
