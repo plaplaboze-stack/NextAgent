@@ -39,7 +39,7 @@ ENV/
 .DS_Store
 Thumbs.db
 
-# ==== SEKRETY / DANE UZYTKOWNIKA (NIGDY NIE COMMITUJ) ====
+# ==== SECRETS / USER DATA (NEVER COMMIT) ====
 dsk/cookies.json
 dsk/cookies.txt
 gemini_cookies.json
@@ -48,19 +48,19 @@ system.txt
 .deepseek_token
 .env.local
 
-# ==== PROFILE PRZEGLADAREK / CACHE ====
+# ==== BROWSER PROFILES / CACHE ====
 aistudio_profile/
 .deepseek_profile/
 deepseek_profile/
 .agent_checkpoints/
 .agent_todo.json
 
-# ==== WORKSPACE AGENTA (pliki robocze) ====
+# ==== AGENT WORKSPACE (working files) ====
 workspace/
 workspace_1/
 workspace_2/
 
-# ==== LOGI / ZRZUTY ====
+# ==== LOGS / SCREENSHOTS ====
 .last_aistudio_raw*.txt
 *.log
 nazwa.png

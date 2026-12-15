@@ -1,9 +1,9 @@
-# -*- coding: utf-8 -*-
-"""Zarzadzanie tokenem DeepSeek (auto-refresh przez przegladarke).
+﻿# -*- coding: utf-8 -*-
+"""DeepSeek token management (auto-refresh via browser).
 
-Zrodlo prawdy: dsk/cookies.json (pole "token").
-Gdy token wygasnie, otwieramy chat.deepseek.com w Chrome z trwalym profilem
-(dsk/deepseek_profile), czytamy localStorage.userToken i zapisujemy do cookies.json.
+Source of truth: dsk/cookies.json (field "token").
+When the token expires we open chat.deepseek.com in Chrome with a persistent profile
+(dsk/deepseek_profile), read localStorage.userToken and save to cookies.json.
 """
 import json
 import os
@@ -29,7 +29,7 @@ _JS_GET_TOKEN = """
 
 
 def load_token_from_cookies():
-    """Czyta pole 'token' z dsk/cookies.json. Zwraca '' gdy brak."""
+    """Reads the 'token' field from dsk/cookies.json. Returns '' if missing."""
     try:
         with open(COOKIES_FILE, encoding="utf-8") as f:
             data = json.load(f)
@@ -39,7 +39,7 @@ def load_token_from_cookies():
 
 
 def save_token_to_cookies(token: str) -> bool:
-    """Zapisuje 'token' do dsk/cookies.json zachowujac cookies i user_agent."""
+    """Saves 'token' to dsk/cookies.json keeping cookies and user_agent."""
     token = (token or "").strip()
     if not token:
         return False
@@ -60,17 +60,17 @@ def save_token_to_cookies(token: str) -> bool:
 
 
 def refresh_token_via_browser(interactive: bool = True, login_timeout: int = 300, headless: bool = False) -> str:
-    """Otwiera chat.deepseek.com z trwalym profilem Chrome, czyta localStorage.userToken, zapisuje do cookies.json.
+    """Opens chat.deepseek.com with a persistent Chrome profile, reads localStorage.userToken, saves to cookies.json.
 
-    - Gdy login jeszcze dziala (profil ma wazne ciasteczka), token jest pobierany natychmiast.
-    - Gdy login wygasl i interactive=True, okno zostaje otwarte — uzytkownik loguje sie recznie,
-      a my co 2s sprawdzamy localStorage i zapisujemy token gdy sie pojawi.
-    - Zwraca nowy token lub "" przy niepowodzeniu.
+    - When login still works (profile has valid cookies), token is fetched immediately.
+    - When login expired and interactive=True, the window stays open - user logs in manually,
+      and we poll localStorage every 2s and save the token when it appears.
+    - Returns new token or "" przy niepowodzeniu.
     """
     try:
         from playwright.sync_api import sync_playwright
     except ImportError:
-        print("[Token] Brak playwright - zainstaluj: pip install playwright")
+        print("[Token] Missing playwright - install: pip install playwright")
         return ""
 
     os.makedirs(PROFILE_DIR, exist_ok=True)
@@ -94,27 +94,27 @@ def refresh_token_via_browser(interactive: bool = True, login_timeout: int = 300
                 break
             except Exception as e:
                 if channel is None:
-                    print(f"[Token] Nie udalo sie uruchomic przegladarki: {e}")
+                    print(f"[Token] Failed to launch browser: {e}")
                     return ""
         if context is None:
             return ""
 
         try:
             page = context.pages[0] if context.pages else context.new_page()
-            print("[Token] Otwieram chat.deepseek.com...")
+            print("[Token] Opening chat.deepseek.com...")
             try:
                 page.goto("https://chat.deepseek.com", wait_until="domcontentloaded", timeout=60000)
             except Exception as e:
-                print(f"[Token] Blad nawigacji: {e}")
+                print(f"[Token] Navigation error: {e}")
             time.sleep(2.5)
 
             token = page.evaluate(_JS_GET_TOKEN) or ""
 
             if not token and interactive:
                 print("=" * 68)
-                print("  TOKEN DEEPSEEK WYGASL — ZALOGUJ SIE W OTWARTYM OKNIE CHROME")
-                print(f"  Masz {login_timeout}s. Token zostanie wykryty i zapisany automatycznie.")
-                print("  Po zalogowaniu NIE musisz nic kopiowac — poczekaj az zniknie ten komunikat.")
+                print("  DEEPSEEK TOKEN EXPIRED - LOG IN IN THE OPEN CHROME WINDOW")
+                print(f"  Masz {login_timeout}s. Token will be detected and saved automatically.")
+                print("  After login you do NOT need to copy anything - wait until this message disappears.")
                 print("=" * 68)
                 deadline = time.time() + login_timeout
                 while time.time() < deadline:
@@ -126,7 +126,7 @@ def refresh_token_via_browser(interactive: bool = True, login_timeout: int = 300
                     if token:
                         break
         except Exception as e:
-            print(f"[Token] Blad: {e}")
+            print(f"[Token] Error: {e}")
         finally:
             try:
                 context.close()
@@ -135,9 +135,9 @@ def refresh_token_via_browser(interactive: bool = True, login_timeout: int = 300
 
     if token:
         if save_token_to_cookies(token):
-            print(f"[Token] Odswiezony i zapisany (dlugosc: {len(token)}).")
+            print(f"[Token] Refreshed and saved (length: {len(token)}).")
         else:
-            print("[Token] Odswiezony, ale nie udalo sie zapisac do cookies.json!")
+            print("[Token] Refreshed, but failed to save to cookies.json!")
         return token
-    print("[Token] Nie udalo sie pobrac tokenu (brak logowania / timeout).")
+    print("[Token] Failed to fetch token (no login / timeout).")
     return ""

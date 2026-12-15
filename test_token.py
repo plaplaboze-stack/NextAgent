@@ -1,28 +1,29 @@
 # -*- coding: utf-8 -*-
-"""Test regresyjny zarzadzania tokenem (bez hardkodowanych sekretow)."""
+"""Regression test for token management (no hardcoded secrets)."""
 import json
 import run_agent as ra
 
-print('1) TOKEN z cookies.json:', (ra.TOKEN[:20] + '...') if ra.TOKEN else 'EMPTY')
-print('2) AUTH header:', ra.BASE_HEADERS['authorization'][:30] + '...')
-
-ra._update_token('TEST_NEW_TOKEN_XYZ')
-print('3) po _update_token -> TOKEN:', ra.TOKEN)
-print('4) po _update_token -> AUTH:', ra.BASE_HEADERS['authorization'])
-
-d = json.load(open('dsk/cookies.json'))
-print('5) zapisane do cookies.json:', d.get('token'))
-
-# przywroc poprzedni token (z pliku cookies.json sprzed testu)
-# UWAGA: nie zapisujemy tu zadnego prawdziwego tokenu w kodzie.
+# Read the previous token BEFORE overwriting it (so we can restore it).
 prev = None
 try:
     prev = json.load(open('dsk/cookies.json', encoding='utf-8')).get('token')
 except Exception:
-    pass
+    prev = None
+
+print('1) TOKEN from cookies.json:', (ra.TOKEN[:20] + '...') if ra.TOKEN else 'EMPTY')
+print('2) AUTH header:', ra.BASE_HEADERS['authorization'][:30] + '...')
+
+ra._update_token('TEST_NEW_TOKEN_XYZ')
+print('3) after _update_token -> TOKEN:', ra.TOKEN)
+print('4) after _update_token -> AUTH:', ra.BASE_HEADERS['authorization'])
+
+d = json.load(open('dsk/cookies.json', encoding='utf-8'))
+print('5) saved to cookies.json:', d.get('token'))
+
+# Restore the previous token captured at the start.
 if prev:
     ra._update_token(prev)
-    print('6) przywrocono poprzedni token z cookies.json')
+    print('6) restored previous token to cookies.json')
 else:
-    print('6) brak poprzedniego tokenu w cookies.json (pominieto przywracanie)')
+    print('6) no previous token in cookies.json (restore skipped)')
 print('ALL OK')

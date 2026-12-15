@@ -38,8 +38,8 @@ except Exception as e:
     HAS_AISTUDIO = False
     AISTUDIO_ERR = str(e)
 
-# Token NIE jest juz hardkodowany - zrodlem prawdy jest dsk/cookies.json (pole "token").
-# Gdy token wygasnie (blad 40003 / HTTP 401), agent sam sprobuje odswiezyc przez przegladarke.
+# Token is NOT hardcoded anymore - source of truth is dsk/cookies.json (field "token").
+# When the token expires (40003 / HTTP 401), the agent tries to refresh via browser.
 from dsk.token_manager import (
     load_token_from_cookies as _load_tok,
     save_token_to_cookies as _save_tok,
@@ -61,20 +61,20 @@ os.makedirs(SHARED_DIR, exist_ok=True)
 SYS_FILE = os.path.abspath("./system.txt")
 COOKIES_FILE = os.path.abspath("dsk/cookies.json")
 
-MIN_MSG_INTERVAL_SEC = 10.0  # Odstęp 10s dla DeepSeek/Gemini (Hydrogen ma 0s!)
+MIN_MSG_INTERVAL_SEC = 10.0  # 10s gap for DeepSeek/Gemini (Hydrogen has 0s!)
 IMAGE_EXTS = (".png", ".jpg", ".jpeg", ".webp")
 
-# --- Konfigurowalne w locie (/timeout, /autovision) ---
+# --- Configurable at runtime (/timeout, /autovision) ---
 RUN_TIMEOUT_SEC = 90
 AUTO_VISION_MAX = 1
 
-# --- Cache odczytow (oszczednosc tokenow) ---
-# Klucz: absolutna sciezka. Wartosc: (mtime, size, set_of_ranges).
-# Jesli plik niezmieniony i ten sam zakres -> pomijamy tresc (CACHE HIT).
+# --- Read cache (token savings) ---
+# Key: absolute path. Value: (mtime, size, set_of_ranges).
+# If file unchanged and same range -> skip content (CACHE HIT).
 READ_CACHE = {}
 READ_CACHE_LOCK = threading.Lock()
 
-# --- Statystyki sesji (/stats) ---
+# --- Session stats (/stats) ---
 STATS = {
     "reads": 0,
     "read_cache_hits": 0,
@@ -118,7 +118,7 @@ JSON_H = {"content-type": "application/json"}
 
 
 def _update_token(new_token: str):
-    """Ustawia nowy token i aktualizuje naglowek Authorization w BASE_HEADERS."""
+    """Sets new token and updates Authorization header in BASE_HEADERS."""
     global TOKEN
     TOKEN = (new_token or "").strip()
     BASE_HEADERS["authorization"] = f"Bearer {TOKEN}"
@@ -127,60 +127,61 @@ def _update_token(new_token: str):
     except Exception:
         pass
 
-BASE_SYS_PROMPT = """Autonomiczny inżynier (Windows, katalog `workspace`). Analizuj, koduj, testuj i naprawiaj.
+BASE_SYS_PROMPT = """Autonomous engineer (Windows, `workspace` directory). Analyze, code, test and fix.
 
-Oszczędzanie tokenów:
-- Podczas pracy zwracaj TYLKO bloki narzędzi (zero komentarzy). Podsumuj krótko przed `[[DONE]]`.
-- Łącz akcje naraz (wiele `[[READ]]`/`[[PATCH]]`/`[[FILE]]`) i komendy CMD przez &&.
-- Do małych zmian używaj `[[PATCH]]` zamiast `[[FILE]]`.
-- Nie powtarzaj `[[READ]]` dla znanych plików; ograniczaj logi w `[[RUN]]`.
-- Obrazy `.png`/`.jpg` z `[[RUN]]` trafiają do Ciebie automatycznie — nie dubluj `[[INSPECT]]`.
+Token savings:
+- While working return ONLY tool blocks (zero comments). Summarize briefly before `[[DONE]]`.
+- Batch actions (many `[[READ]]`/`[[PATCH]]`/`[[FILE]]`) and CMD commands with &&.
+- For small changes use `[[PATCH]]` instead of `[[FILE]]`.
+- Do not repeat `[[READ]]` for known files; limit logs in `[[RUN]]`.
+- Images `.png`/`.jpg` from `[[RUN]]` arrive automatically - do not duplicate `[[INSPECT]]`.
 
-Narzędzia (`[[...]]`, ścieżki bez `workspace/`):
-1. Zapis pliku:
-[[FILE:plik.ext]]
-treść
+Tools (`[[...]]`, paths without `workspace/`):
+1. Write file:
+[[FILE:file.ext]]
+content
 [[END_FILE]]
-2. Edycja punktowa:
-[[PATCH:plik.ext]]
+2. Point edit:
+[[PATCH:file.ext]]
 <<<OLD
-stary
+old
 ===
-nowy
+new
 >>>
 [[END_PATCH]]
-3. Odczyt (opcj. `:od-do`): `[[READ:plik.ext]]`
-4. CMD (bez PowerShell Start-Job):
+3. Read (opt. `:from-to`): `[[READ:file.ext]]`
+4. CMD (no PowerShell Start-Job):
 [[RUN]]
-komenda
+command
 [[END_RUN]]
-5. Zrzut pulpitu: `[[SCREENSHOT:nazwa.png]]`
-6. Podgląd obrazu: `[[INSPECT:nazwa.png]]`
-7. **Grep** (szukanie w plikach): `[[GREP:wzorzec]]`, opcjonalnie `|ext=.py,.txt` `|literal` `|-i` `|max=100`
-8. **Git**: `[[GIT:status]]`, `[[GIT:diff]]`, `[[GIT:diff staged]]`, `[[GIT:log 20]]`, `[[GIT:commit opis zmiany]]`
-9. **Checkpoint** (undo): `[[CHECKPOINT:create label]]`, `[[CHECKPOINT:list]]`, `[[CHECKPOINT:restore]]` (przywraca ostatni), `[[CHECKPOINT:restore cp_123]]`
-10. **TODO plan**: `[[TODO:pkt1 | pkt2 | pkt3]]`, `[[TODO:]]` (podgląd), `[[TODO:done 2]]`, `[[TODO:undone 2]]`
-11. **Web fetch**: `[[WEB:https://...]]` (pobiera tekst strony)
-12. Koniec (osobna linia po testach): `[[DONE]]`
+5. Desktop screenshot: `[[SCREENSHOT:name.png]]`
+6. Image preview: `[[INSPECT:name.png]]`
+7. **Grep** (search in files): `[[GREP:pattern]]`, optionally `|ext=.py,.txt` `|literal` `|-i` `|max=100`
+8. **Git**: `[[GIT:status]]`, `[[GIT:diff]]`, `[[GIT:diff staged]]`, `[[GIT:log 20]]`, `[[GIT:commit change description]]`
+9. **Checkpoint** (undo): `[[CHECKPOINT:create label]]`, `[[CHECKPOINT:list]]`, `[[CHECKPOINT:restore]]` (restores latest), `[[CHECKPOINT:restore cp_123]]`
+10. **TODO plan**: `[[TODO:item1 | item2 | item3]]`, `[[TODO:]]` (preview), `[[TODO:done 2]]`, `[[TODO:undone 2]]`
+11. **Web fetch**: `[[WEB:https://...]]` (fetches page text)
+12. Done (separate line after tests): `[[DONE]]`
 
-Powitania/pytania ogólne: zwykły tekst bez narzędzi."""
+The user can inject messages at any time while you work - they appear as "[USER MESSAGE - injected while you were working]" at your next step; read and act on them.
+Greetings/general questions: plain text without tools."""
 
-TEAM_LEAD_RULES = """[ZESPÓŁ — LIDER (AGENT 1)]
-Pracujesz równolegle z AGENTEM 2 w tym samym `workspace`. Partner widzi tylko pliki, tablicę i wiadomości `[[MSG]]...[[END_MSG]]` (nie widzi zwykłego tekstu!).
-Narzędzia zespołu: `[[MSG]]...[[END_MSG]]`, `[[CLAIM:co robisz / pliki]]`, `[[WAIT]]`.
+TEAM_LEAD_RULES = """[TEAM - LEADER (AGENT 1)]
+You work in parallel with AGENT 2 in the same `workspace`. Partner sees only files, board and `[[MSG]]...[[END_MSG]]` messages (does not see plain text!).
+Team tools: `[[MSG]]...[[END_MSG]]`, `[[CLAIM:what you do / files]]`, `[[WAIT]]`.
 Zasady:
-1. W 1. kroku wyślij AGENTOWI 2 briefing przez `[[MSG]]...[[END_MSG]]` (projekt, znane błędy, zadania/pliki, polecenie odesłania wyników przez `[[MSG]]`).
-2. Zarezerwuj swoją część (`[[CLAIM:...]]`) i od razu działaj (`[[READ:...]]`/`[[PATCH:...]]`/`[[FILE:...]]`/`[[RUN]]`/`[[SCREENSHOT:...]]`).
-3. Nie pisz `[[DONE]]` dopóki cały projekt nie jest sprawdzony."""
+1. In step 1 send AGENT 2 a briefing via `[[MSG]]...[[END_MSG]]` (project, known bugs, tasks/files, instruction to send results via `[[MSG]]`).
+2. Claim your part (`[[CLAIM:...]]`) and act immediately (`[[READ:...]]`/`[[PATCH:...]]`/`[[FILE:...]]`/`[[RUN]]`/`[[SCREENSHOT:...]]`).
+3. Do not write `[[DONE]]` until the whole project is checked."""
 
-TEAM_PARTNER_RULES = """[ZESPÓŁ — PARTNER (AGENT 2)]
-Pracujesz równolegle z AGENTEM 1 w tym samym `workspace`. AGENT 1 widzi tylko pliki i wiadomości `[[MSG]]...[[END_MSG]]` (nie widzi zwykłego tekstu!).
-Narzędzia zespołu: `[[MSG]]...[[END_MSG]]`, `[[CLAIM:co robisz / pliki]]`, `[[WAIT]]`.
-Zasady:
-1. Przeczytaj briefing w [WIADOMOŚCI OD PARTNERA].
-2. Nie twórz wielu plików `audit_*.py` — używaj jednego pliku roboczego i jednego czystego pliku poprawek.
-3. Zarezerwuj część (`[[CLAIM:...]]`), czytaj/testuj (`[[READ:...]]`/`[[RUN]]`), używaj `[[PATCH:...]]` do małych zmian.
-4. Po testach wyślij AGENTOWI 1 konkretne wyniki, linie błędów i poprawki przez `[[MSG]]...[[END_MSG]]` (bez raportu `[[DONE]]` zostanie odrzucone)."""
+TEAM_PARTNER_RULES = """[TEAM - PARTNER (AGENT 2)]
+You work in parallel with AGENT 1 in the same `workspace`. AGENT 1 sees only files and `[[MSG]]...[[END_MSG]]` messages (does not see plain text!).
+Team tools: `[[MSG]]...[[END_MSG]]`, `[[CLAIM:what you do / files]]`, `[[WAIT]]`.
+Rules:
+1. Read the briefing in [MESSAGES FROM PARTNER].
+2. Do not create many `audit_*.py` files - use one working file and one clean fix file.
+3. Claim your part (`[[CLAIM:...]]`), read/test (`[[READ:...]]`/`[[RUN]]`), use `[[PATCH:...]]` for small changes.
+4. After tests send AGENT 1 concrete results, error lines and fixes via `[[MSG]]...[[END_MSG]]` (without a report `[[DONE]]` will be rejected)."""
 
 def safe_print(*args, **kwargs):
     with PRINT_LOCK:
@@ -204,7 +205,7 @@ def _wait_for_ds_slot(min_gap: float = MIN_MSG_INTERVAL_SEC, stop_event: threadi
         _NEXT_DS_ALLOWED_TIME = wait_until + min_gap
     delay = wait_until - time.time()
     if delay > 0.2:
-        safe_print(f"[Anty-bot DeepSeek] Czekam {delay:.1f}s przed wysłaniem wiadomości...")
+        safe_print(f"[DeepSeek anti-bot] Waiting {delay:.1f}s before sending message...")
         return _interruptible_sleep(delay, stop_event=stop_event)
     return True
 
@@ -262,15 +263,15 @@ def build_effective_prompt(
         parts.append(BASE_SYS_PROMPT)
         custom_sys = get_custom_system_prompt()
         if custom_sys:
-            parts.append(f"[DODATKOWE WYTYCZNE OD UŻYTKOWNIKA]:\n{custom_sys}")
+            parts.append(f"[ADDITIONAL USER GUIDELINES]:\n{custom_sys}")
     if team_rules_block:
         parts.append(team_rules_block)
     if team_role_header:
         parts.append(team_role_header)
     if board_snapshot:
-        parts.append(f"[WSPÓLNA TABLICA ZESPOŁU]:\n{board_snapshot}")
+        parts.append(f"[SHARED TEAM BOARD]:\n{board_snapshot}")
     if inbox_msgs:
-        parts.append("[WIADOMOŚCI OD PARTNERA]:\n" + "\n\n".join(inbox_msgs))
+        parts.append("[MESSAGES FROM PARTNER]:\n" + "\n\n".join(inbox_msgs))
     parts.append(task_text)
     return "\n\n".join(parts)
 
@@ -400,11 +401,11 @@ class TeamBoard:
         with self.lock:
             claims_str = "\n".join(
                 f"- AGENT {aid}: {txt}" for aid, txt in self.claims
-            ) or "(brak rezerwacji — tablica pusta)"
-            events_str = "\n".join(self.events[-8:]) or "(brak działań)"
+            ) or "(no claims - board empty)"
+            events_str = "\n".join(self.events[-8:]) or "(no actions)"
             owners_copy = dict(self.file_owners)
-            d1 = "GOTOWY" if self.done_flags[1] else "PRACUJE"
-            d2 = "GOTOWY" if self.done_flags[2] else "PRACUJE"
+            d1 = "READY" if self.done_flags[1] else "WORKING"
+            d2 = "READY" if self.done_flags[2] else "WORKING"
 
         code_files = []
         other_files = []
@@ -414,7 +415,7 @@ class TeamBoard:
                 for fn in fnames:
                     rel = os.path.relpath(os.path.join(root, fn), work_dir)
                     owner = owners_copy.get(rel)
-                    tag = f" (autor: AGENT {owner})" if owner else ""
+                    tag = f" (author: AGENT {owner})" if owner else ""
                     entry = f"{rel}{tag}"
                     if fn.lower().endswith((".py", ".json", ".md", ".txt", ".bat", ".ps1")):
                         code_files.append(entry)
@@ -424,20 +425,20 @@ class TeamBoard:
             pass
 
         prioritized = sorted(code_files) + sorted(other_files)
-        files_str = ", ".join(prioritized[:30]) or "(pusto)"
+        files_str = ", ".join(prioritized[:30]) or "(empty)"
         if len(prioritized) > 30:
-            files_str += f" ... (+{len(prioritized) - 30} innych)"
+            files_str += f" ... (+{len(prioritized) - 30} more)"
 
         return (
             f"Status: AGENT 1 [{d1}] | AGENT 2 [{d2}]\n"
-            f"Pliki w workspace: {files_str}\n"
-            f"Rezerwacje zadań (CLAIM):\n{claims_str}\n"
-            f"Ostatnie akcje i wyniki zespołu:\n{events_str}"
+            f"Files in workspace: {files_str}\n"
+            f"Task claims (CLAIM):\n{claims_str}\n"
+            f"Recent team actions and results:\n{events_str}"
         )
 
 
 class DeepSeekStreamParser:
-    """Składa strumień SSE DeepSeeka (patche p/o/v). Typ fragmentu śledzimy niezależnie od drukowania."""
+    """Assembles DeepSeek SSE stream (p/o/v patches). Fragment type tracked independently of printing."""
 
     def __init__(self):
         self.path = ""
@@ -457,7 +458,7 @@ class DeepSeekStreamParser:
             if isinstance(f, dict):
                 self.ftype = str(f.get("type") or "RESPONSE").upper()
                 self._emit(f.get("content"), out)
-        # kolejne kawałki bez "p" należą do treści ostatniego fragmentu
+        # subsequent chunks without "p" belong to the last fragment content
         self.path = "response/fragments/-1/content"
 
     def _apply(self, p, o, v, out):
@@ -466,13 +467,13 @@ class DeepSeekStreamParser:
         path = self.path
 
         if isinstance(v, dict):
-            if "response" in v:  # pierwszy pakiet: cała wiadomość
+            if "response" in v:  # first packet: whole message
                 self._add_fragments(v["response"].get("fragments") or [], out)
         elif isinstance(v, list):
             if o == "BATCH":
                 for op in v:
                     self._apply(f"{path}/{op.get('p', '')}", op.get("o"), op.get("v"), out)
-            elif path.endswith("fragments"):  # NOWY fragment, np. początek odpowiedzi
+            elif path.endswith("fragments"):  # NEW fragment, e.g. start of response
                 self._add_fragments(v, out)
         elif isinstance(v, str) and path.endswith("content"):
             if path.endswith("thinking_content"):  # starszy format
@@ -486,7 +487,7 @@ class DeepSeekBot:
     def __init__(self):
         self.pow_solver = DeepSeekPOW()
         self.session_id = None
-        self.current_title = "(nowy czat)"
+        self.current_title = "(new chat)"
         self.parent_id = None
         self.is_loaded_history = False
         self.cached_sessions = []
@@ -498,9 +499,9 @@ class DeepSeekBot:
         try:
             data = res.json()
         except Exception:
-            raise RuntimeError(f"Błąd HTTP {res.status_code}: {res.text[:200]}")
+            raise RuntimeError(f"HTTP error {res.status_code}: {res.text[:200]}")
         if data.get("code") != 0:
-            raise RuntimeError(f"Błąd API {data.get('code')}: {data.get('msg')}")
+            raise RuntimeError(f"API error {data.get('code')}: {data.get('msg')}")
         d = data.get("data") or {}
         return d.get("biz_data", d)
 
@@ -534,7 +535,7 @@ class DeepSeekBot:
         self.session_id = (biz.get("chat_session") or biz)["id"]
         self.parent_id = None
         self.is_loaded_history = False
-        self.current_title = title or "(nowy czat)"
+        self.current_title = title or "(new chat)"
         return self.session_id
 
     def list_sessions(self) -> list:
@@ -544,7 +545,7 @@ class DeepSeekBot:
         for s in sessions[:30]:
             self.cached_sessions.append({
                 "id": s.get("id"),
-                "title": s.get("title") or "(bez tytułu)",
+                "title": s.get("title") or "(untitled)",
                 "updated_at": s.get("updated_at"),
             })
         return self.cached_sessions
@@ -582,10 +583,10 @@ class DeepSeekBot:
             self.session_id = sid
             self.parent_id = best_id
             self.is_loaded_history = bool(messages)
-            self.current_title = title or "(załadowany czat)"
+            self.current_title = title or "(loaded chat)"
             return True, len(messages), last_preview
         except Exception as e:
-            safe_print(f"[Błąd otwierania czatu]: {e}")
+            safe_print(f"[Chat open error]: {e}")
             return False, 0, ""
 
     def delete_session(self, sid: str):
@@ -610,7 +611,7 @@ class DeepSeekBot:
         try:
             filename = os.path.basename(file_path)
             ctype = mimetypes.guess_type(filename)[0] or "image/png"
-            safe_print(f"[DeepSeek] Wysyłam obraz do analizy: {filename}...")
+            safe_print(f"[DeepSeek] Sending image for analysis: {filename}...")
             upload_pow = self._solve_pow("/api/v0/file/upload_file")
 
             mp = CurlMime()
@@ -632,11 +633,11 @@ class DeepSeekBot:
             if data.get("code") == 0:
                 biz = data.get("data", {}).get("biz_data", {})
                 fid = biz.get("id") or biz.get("file_id")
-                safe_print(f"[DeepSeek] Załączono obraz (ID: {fid})")
+                safe_print(f"[DeepSeek] Image attached (ID: {fid})")
                 return fid
-            safe_print(f"[DeepSeek] Błąd uploadu obrazu: {data}")
+            safe_print(f"[DeepSeek] Image upload error: {data}")
         except Exception as e:
-            safe_print(f"[DeepSeek] Błąd uploadu obrazu: {e}")
+            safe_print(f"[DeepSeek] Image upload error: {e}")
         finally:
             if mp is not None:
                 try:
@@ -712,7 +713,7 @@ class DeepSeekBot:
                             elif code == 40003:
                                 invalid_token = True
                             elif code != 0:
-                                safe_print(f"\n[Błąd serwera DeepSeek]: {err_obj.get('msg')} (kod {code})")
+                                safe_print(f"\n[DeepSeek server error]: {err_obj.get('msg')} (code {code})")
                         except Exception:
                             pass
                     continue
@@ -734,7 +735,7 @@ class DeepSeekBot:
                         if kind == "think":
                             if stream_print and self.show_thoughts:
                                 if not in_think:
-                                    print("\033[90m[myślenie] ", end="", flush=True)
+                                    print("\033[90m[thinking] ", end="", flush=True)
                                     in_think = True
                                 print(txt, end="", flush=True)
                         else:
@@ -756,21 +757,21 @@ class DeepSeekBot:
 
             if invalid_token:
                 if attempt < 2:
-                    safe_print(f"\n[Token] Token wygasl (blad 40003/401). Probuje odswiezyc przez przegladarke (proba {attempt + 1}/3)...")
+                    safe_print(f"\n[Token] Token expired (error 40003/401). Trying to refresh via browser (attempt {attempt + 1}/3)...")
                     try:
                         new_tok = _refresh_tok(interactive=True, login_timeout=300, headless=False)
                     except Exception as _e:
-                        safe_print(f"[Token] Blad odswiezania: {_e}")
+                        safe_print(f"[Token] Refresh error: {_e}")
                         new_tok = ""
                     if new_tok:
                         _update_token(new_tok)
-                        safe_print("[Token] Odswiezony. Ponawiam zapytanie...")
+                        safe_print("[Token] Refreshed. Retrying request...")
                         continue
-                    safe_print("[Token] Nie udalo sie odswiezyc tokenu.")
+                    safe_print("[Token] Failed to refresh token.")
                 return full_response
 
             if rate_limited and attempt < 2:
-                safe_print(f"[Cooldown DeepSeek] Czekam 15s i ponawiam próbę ({attempt + 1}/3)...")
+                safe_print(f"[DeepSeek cooldown] Waiting 15s and retrying ({attempt + 1}/3)...")
                 if not _interruptible_sleep(15.0, stop_event=stop_event):
                     return ""
                 continue
@@ -827,15 +828,15 @@ def _run_shell_cmd(cmd: str, work_dir: str, timeout_sec: int = 90):
         except Exception:
             out_b, err_b = b"", b""
         rc = -1
-        err_b = (err_b or b"") + f"\n[TIMEOUT: komenda przekroczyła {timeout_sec}s i została zamknięta]".encode("utf-8")
+        err_b = (err_b or b"") + f"\n[TIMEOUT: command exceeded {timeout_sec}s and was terminated]".encode("utf-8")
 
     ansi_re = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
     out_s = ansi_re.sub("", (out_b or b"").decode("utf-8", errors="replace"))
     err_s = ansi_re.sub("", (err_b or b"").decode("utf-8", errors="replace"))
     if len(out_s) > 2500:
-        out_s = out_s[:700] + "\n[... obcięto środek ...]\n" + out_s[-1600:]
+        out_s = out_s[:700] + "\n[... middle truncated ...]\n" + out_s[-1600:]
     if len(err_s) > 2000:
-        err_s = err_s[:500] + "\n[... obcięto środek ...]\n" + err_s[-1400:]
+        err_s = err_s[:500] + "\n[... middle truncated ...]\n" + err_s[-1400:]
     return rc, out_s, err_s
 
 
@@ -850,7 +851,7 @@ def _clean_rel_path(raw_name: str, work_dir: str) -> str:
 
 
 def _split_tool_and_inline_safe(text: str):
-    """Rozdziela tekst na bloki wieloliniowe poza markdown fences oraz tekst bezpieczny dla tagów jednoliniowych."""
+    """Splits text into multiline blocks outside markdown fences and text safe for single-line tags."""
     tool_open_re = re.compile(r"^\s*(?:<<<|\[\[)(FILE|PATCH|RUN|MSG|CLAIM)(?::([^\n>\]]+))?(?:>>>|\]\])\s*$")
     end_map = {
         "FILE": re.compile(r"^\s*(?:<<<|\[\[)END_FILE(?:>>>|\]\])\s*$"),
@@ -891,21 +892,21 @@ def _split_tool_and_inline_safe(text: str):
             cur_buf = []
             continue
 
-        # Fallback: jednolinijkowe otwarcie/zamknięcie FILE/PATCH/RUN/MSG/CLAIM na tej samej linii (poza backtickami)
+        # Fallback: single-line FILE/PATCH/RUN/MSG/CLAIM open/close on the same line (outside backticks)
         prose_lines.append(line)
 
     prose = "".join(prose_lines)
-    # Usuń fragmenty w pojedynczych backtickach, żeby przykłady w komentarzach nie odpalały narzędzi
+    # Strip single-backtick fragments so examples in comments do not trigger tools
     prose_no_inline = re.sub(r"`[^`\n]*`", "", prose)
     return blocks, prose_no_inline
 
 
 def _apply_patch_hunks(content: str, patch_body: str):
-    """Stosuje bloki <<<OLD ... === ... >>> na treści pliku. Zwraca (new_content, num_hunks, err)."""
+    """Applies <<<OLD ... === ... >>> blocks to file content. Returns (new_content, num_hunks, err)."""
     norm_body = patch_body.replace("\r\n", "\n")
     hunks = re.findall(r"<<<OLD\n(.*?)\n===\n(.*?)\n>>>", norm_body, re.S)
     if not hunks:
-        return content, 0, "Błąd składni PATCH: brak bloków <<<OLD ... === ... >>>."
+        return content, 0, "PATCH syntax error: no <<<OLD ... === ... >>> blocks."
 
     has_crlf = "\r\n" in content
     work = content.replace("\r\n", "\n")
@@ -928,7 +929,7 @@ def _apply_patch_hunks(content: str, patch_body: str):
                     break
         if found_at == -1:
             preview = old_seg[:80].replace("\n", "\\n")
-            return content, 0, f"Błąd PATCH (blok #{idx}): nie znaleziono fragmentu '{preview}...'"
+            return content, 0, f"PATCH error (block #{idx}): fragment not found '{preview}...'"
 
         replacement = new_seg + ("\n" if work_lines[found_at + n - 1].endswith("\n") and not new_seg.endswith("\n") else "")
         work = "".join(work_lines[:found_at]) + replacement + "".join(work_lines[found_at + n:])
@@ -962,14 +963,14 @@ def execute_actions(
                 ct = body.strip()
                 if ct:
                     board.add_claim(agent_id, ct)
-                    board.add_event(agent_id, f"Zarezerwował: {ct[:120]}")
+                    board.add_event(agent_id, f"Claimed: {ct[:120]}")
                     team_actions.append(f"CLAIM: {ct}")
                     safe_print(f"{prefix}[CLAIM]: {ct}")
             elif kind == "MSG":
                 mt = body.strip()
                 if mt:
                     board.send_msg(agent_id, partner_id, mt)
-                    board.add_event(agent_id, f"Wysłał MSG do AGENT {partner_id}: {mt[:120]}")
+                    board.add_event(agent_id, f"Sent MSG to AGENT {partner_id}: {mt[:120]}")
                     team_actions.append(f"MSG -> AGENT {partner_id}")
                     safe_print(f"{prefix}[MSG -> AGENT {partner_id}]: {mt}")
 
@@ -977,7 +978,7 @@ def execute_actions(
             ct = claim_inline.strip()
             if ct:
                 board.add_claim(agent_id, ct)
-                board.add_event(agent_id, f"Zarezerwował: {ct[:120]}")
+                board.add_event(agent_id, f"Claimed: {ct[:120]}")
                 team_actions.append(f"CLAIM: {ct}")
                 safe_print(f"{prefix}[CLAIM]: {ct}")
 
@@ -985,7 +986,7 @@ def execute_actions(
             mt = msg_inline.strip()
             if mt:
                 board.send_msg(agent_id, partner_id, mt)
-                board.add_event(agent_id, f"Wysłał MSG do AGENT {partner_id}: {mt[:120]}")
+                board.add_event(agent_id, f"Sent MSG to AGENT {partner_id}: {mt[:120]}")
                 team_actions.append(f"MSG -> AGENT {partner_id}")
                 safe_print(f"{prefix}[MSG -> AGENT {partner_id}]: {mt}")
 
@@ -1020,14 +1021,14 @@ def execute_actions(
                 if board is not None:
                     rel = os.path.relpath(full_path, work_dir)
                     board.set_file_owner(rel, agent_id)
-                    board.add_event(agent_id, f"Zapisał plik {rel}")
+                    board.add_event(agent_id, f"Wrote file {rel}")
                     board.mark_worked(agent_id)
-                safe_print(f"{prefix}[Plik utworzony/nadpisany]: {full_path}")
+                safe_print(f"{prefix}[File created/overwritten]: {full_path}")
             except Exception as e:
-                safe_print(f"{prefix}[Błąd zapisu pliku {clean_name}]: {e}")
+                safe_print(f"{prefix}[File write error {clean_name}]: {e}")
         else:
             if not (os.path.exists(full_path) and os.path.isfile(full_path)):
-                terminal_logs.append(f"Błąd PATCH: Plik '{clean_name}' nie istnieje.")
+                terminal_logs.append(f"PATCH error: File '{clean_name}' nie istnieje.")
                 continue
             try:
                 with FILE_LOCK:
@@ -1044,13 +1045,13 @@ def execute_actions(
                 if board is not None:
                     rel = os.path.relpath(full_path, work_dir)
                     board.set_file_owner(rel, agent_id)
-                    board.add_event(agent_id, f"Zmodyfikował {rel} (patch x{n_hunks})")
+                    board.add_event(agent_id, f"Modified {rel} (patch x{n_hunks})")
                     board.mark_worked(agent_id)
-                safe_print(f"{prefix}[Plik zmodyfikowany (PATCH x{n_hunks})]: {full_path}")
+                safe_print(f"{prefix}[File modified (PATCH x{n_hunks})]: {full_path}")
             except Exception as e:
-                terminal_logs.append(f"Błąd PATCH '{clean_name}': {e}")
+                terminal_logs.append(f"PATCH error '{clean_name}': {e}")
 
-    # READ (z obsługą zakresów :start-end, dedup i CACHE) — CACHE HIT oszczędza tokeny
+    # READ (with :start-end ranges, dedup and CACHE) - CACHE HIT saves tokens
     seen_reads = set()
     for raw_read in re.findall(r"(?:<<<|\[\[)READ:([^\n>\]]+)(?:>>>|\]\])", prose):
         req = raw_read.strip()
@@ -1074,7 +1075,7 @@ def execute_actions(
         if os.path.exists(full_path) and os.path.isfile(full_path):
             try:
                 STATS["reads"] += 1
-                # CACHE HIT: jesli plik niezmieniony i ten sam zakres, pomijamy tresc.
+                # CACHE HIT: if file unchanged and same range, skip content.
                 with READ_CACHE_LOCK:
                     _cached = READ_CACHE.get(full_path)
                 _cache_hit = False
@@ -1092,10 +1093,10 @@ def execute_actions(
                     read_logs.append(
                         f"--- {clean_name} (CACHE HIT: plik niezmieniony od ostatniego odczytu, "
                         f"zakres {start_line}-{end_line}) ---\n"
-                        "[Tresc pominieta dla oszczednosci tokenow - plik identyczny jak wczesniej. "
-                        "Jesli chcesz wymusic ponowny odczyt, uzyj innego zakresu lub zmodyfikuj plik.]"
+                        "[Content skipped for token savings - file identical to before. "
+                        "To force a re-read, use a different range or modify the file.]"
                     )
-                    safe_print(f"{prefix}[CACHE HIT]: {full_path} (zakres {start_line}-{end_line})")
+                    safe_print(f"{prefix}[CACHE HIT]: {full_path} (range {start_line}-{end_line})")
                     continue
                 with FILE_LOCK:
                     with open(full_path, "r", encoding="utf-8", errors="replace") as f_in:
@@ -1107,8 +1108,8 @@ def execute_actions(
                 hint = ""
                 if e_idx < total and not has_range:
                     nxt_end = min(total, e_idx + 250)
-                    hint = f"\n[... uci\u0119to na linii {e_idx}/{total}; dalsze linie: [[READ:{clean_name}:{e_idx+1}-{nxt_end}]]]"
-                block_txt = f"--- {clean_name} (linie {s_idx+1 if total else 0}-{e_idx} z {total}) ---\n{numbered}{hint}"
+                    hint = f"\n[... uci\u0119to na linii {e_idx}/{total}; more lines: [[READ:{clean_name}:{e_idx+1}-{nxt_end}]]]"
+                block_txt = f"--- {clean_name} (lines {s_idx+1 if total else 0}-{e_idx} of {total}) ---\n{numbered}{hint}"
                 read_logs.append(block_txt)
                 STATS["chars_sent"] += len(block_txt)
                 try:
@@ -1120,11 +1121,11 @@ def execute_actions(
                         READ_CACHE[full_path] = (st_now.st_mtime, st_now.st_size, _ranges)
                 except Exception:
                     pass
-                safe_print(f"{prefix}[Plik odczytany]: {full_path}")
+                safe_print(f"{prefix}[File read]: {full_path}")
             except Exception as e:
                 read_logs.append(f"B\u0142\u0105d odczytu pliku {clean_name}: {e}")
         else:
-            read_logs.append(f"B\u0142\u0105d: Plik '{clean_name}' nie istnieje w katalogu roboczym.")
+            read_logs.append(f"B\u0142\u0105d: Plik '{clean_name}' does not exist in the working directory.")
 
     # NEW TOOLS: GREP / GIT / CHECKPOINT / TODO / WEB
     # GREP: [[
@@ -1172,7 +1173,7 @@ def execute_actions(
             msg = gcmd[6:].strip()
             out = _git_commit(work_dir, msg)
         else:
-            out = f"Blad: nieznana komenda GIT '{gcmd}' (status, diff, log N, commit opis)"
+            out = f"Error: unknown GIT command '{gcmd}' (status, diff, log N, commit msg)"
         terminal_logs.append(out)
         STATS["chars_sent"] += len(out)
         safe_print(f"{prefix}[GIT]: {gcmd[:60]}")
@@ -1190,7 +1191,7 @@ def execute_actions(
             cp_id = cpspec[7:].strip()
             out = _cp_restore(work_dir, cp_id=cp_id)
         else:
-            out = f"Blad: nieznana komenda CHECKPOINT '{cpspec}' (create [label], list, restore [id])"
+            out = f"Error: unknown CHECKPOINT command '{cpspec}' (create [label], list, restore [id])"
         terminal_logs.append(out)
         STATS["chars_sent"] += len(out)
         safe_print(f"{prefix}[CHECKPOINT]: {cpspec[:60]}")
@@ -1205,12 +1206,12 @@ def execute_actions(
             try:
                 out = _todo_update(work_dir, int(ts.split()[1]), True)
             except Exception as e:
-                out = f"Blad: {e}"
+                out = f"Error: {e}"
         elif tl.startswith("undone "):
             try:
                 out = _todo_update(work_dir, int(ts.split()[1]), False)
             except Exception as e:
-                out = f"Blad: {e}"
+                out = f"Error: {e}"
         else:
             items = [p.strip() for p in ts.split("|") if p.strip()]
             out = _todo_set(work_dir, items)
@@ -1242,12 +1243,12 @@ def execute_actions(
             continue
         os.makedirs(os.path.dirname(spath), exist_ok=True)
         if _take_desktop_screenshot(spath):
-            safe_print(f"{prefix}[Zrobiono zrzut ekranu]: {sname}")
+            safe_print(f"{prefix}[Screenshot taken]: {sname}")
             if spath not in images_to_send:
                 images_to_send.append(spath)
-            terminal_logs.append(f"Zrzut ekranu '{sname}' załączony.")
+            terminal_logs.append(f"Screenshot '{sname}' attached.")
         else:
-            terminal_logs.append("Błąd: nie udało się zrobić zrzutu ekranu (zainstaluj mss lub pillow).")
+            terminal_logs.append("Error: failed to take screenshot (install mss or pillow).")
 
     # INSPECT
     for raw_insp in re.findall(r"(?:<<<|\[\[)INSPECT:([^\n>\]]+)(?:>>>|\]\])", prose):
@@ -1256,10 +1257,10 @@ def execute_actions(
         if os.path.exists(ipath) and os.path.isfile(ipath):
             if ipath not in images_to_send:
                 images_to_send.append(ipath)
-                safe_print(f"{prefix}[Załączono obraz do inspekcji]: {iname}")
-                terminal_logs.append(f"Załączono obraz '{iname}'.")
+                safe_print(f"{prefix}[Image attached for inspection]: {iname}")
+                terminal_logs.append(f"Image attached '{iname}'.")
         else:
-            terminal_logs.append(f"Błąd: Plik obrazu '{iname}' nie istnieje w workspace.")
+            terminal_logs.append(f"Error: Image file '{iname}' nie istnieje w workspace.")
 
     # RUN
     run_cmds = [body for kind, _, body in blocks if kind == "RUN"]
@@ -1267,7 +1268,7 @@ def execute_actions(
         run_start_ts = time.time() - 1.5
         for cmd in run_cmds:
             clean_cmd = cmd.strip()
-            safe_print(f"{prefix}[Wykonywanie komendy]: {clean_cmd}")
+            safe_print(f"{prefix}[Running command]: {clean_cmd}")
             STATS["cmds"] += 1
             rc, out_s, err_s = _run_shell_cmd(clean_cmd, work_dir, timeout_sec=RUN_TIMEOUT_SEC)
             err_part = f"\nSTDERR:\n{err_s}" if err_s.strip() else ""
@@ -1275,10 +1276,10 @@ def execute_actions(
             terminal_logs.append(out_msg)
             if board is not None:
                 snippet_src = (out_s.strip() or err_s.strip()).replace("\n", " | ")
-                tail = snippet_src[-220:] if snippet_src else "(brak wyjścia)"
-                board.add_event(agent_id, f"Uruchomił `{clean_cmd}` (kod {rc}) -> {tail}")
+                tail = snippet_src[-220:] if snippet_src else "(no output)"
+                board.add_event(agent_id, f"Ran `{clean_cmd}` (exit {rc}) -> {tail}")
                 board.mark_worked(agent_id)
-            safe_print(f"{prefix}   -> Kod wyjścia: {rc}")
+            safe_print(f"{prefix}   -> Exit code: {rc}")
 
         fresh_imgs = []
         try:
@@ -1297,16 +1298,16 @@ def execute_actions(
         for _, fpath in fresh_imgs[:max(0, AUTO_VISION_MAX)]:
             if fpath not in images_to_send:
                 images_to_send.append(fpath)
-                safe_print(f"{prefix}[Auto-Vision] Wykryto świeży screenshot: {os.path.relpath(fpath, work_dir)}")
+                safe_print(f"{prefix}[Auto-Vision] Detected fresh screenshot: {os.path.relpath(fpath, work_dir)}")
         if len(fresh_imgs) > max(0, AUTO_VISION_MAX):
-            terminal_logs.append(f"(Auto-Vision załączył 2 najnowsze obrazy z {len(fresh_imgs)}; starsze przez [[INSPECT:nazwa]]).")
+            terminal_logs.append(f"(Auto-Vision attached 2 newest images from {len(fresh_imgs)}; older via [[INSPECT:nazwa]]).")
 
     wants_wait = ("<<<WAIT>>>" in prose) or (f"[[WAIT]]" in prose)
     all_logs = read_logs + terminal_logs
     return created_files, "\n\n".join(all_logs), team_actions, wants_wait, images_to_send
 
 def read_multiline_input() -> str:
-    print("[Tryb wklejania: wklej tekst, a na końcu w nowej linii wpisz /end i Enter]:")
+    print("[Paste mode: paste text, then type /end and Enter on a new line]:")
     lines = []
     while True:
         try:
@@ -1321,73 +1322,74 @@ def read_multiline_input() -> str:
 
 def show_chats_menu(bot):
     if not isinstance(bot, DeepSeekBot):
-        print("[Info] Lista czatów jest dostępna tylko dla silnika DeepSeek.")
+        print("[Info] Chat list is available only for the DeepSeek engine.")
         return
-    print("\nPobieranie listy czatów...")
+    print("\nFetching chat list...")
     try:
         sessions = bot.list_sessions()
     except Exception as e:
-        print(f"Błąd pobierania listy czatów: {e}")
+        print(f"Error fetching chat list: {e}")
         return
 
     print("\n" + "=" * 60)
     print("         TWOJE CZATY NA KONCIE DEEPSEEK")
     print("=" * 60)
     if not sessions:
-        print("(Brak czatów lub błąd połączenia)")
+        print("(No chats or connection error)")
     for i, s in enumerate(sessions, 1):
         cur_marker = " [*AKTYWNY*]" if s["id"] == bot.session_id else ""
         print(f"{i:2d}. {s['title'][:42]:<42} {fmt_time(s['updated_at'])}{cur_marker}")
     print("=" * 60)
-    print("Aby załadować stary czat do Agenta 1: /open <numer>")
-    print("Aby załadować stary czat do Agenta 2: /open2 <numer>")
-    print("Aby usunąć czat:                     /del <numer>\n")
+    print("To load an old chat into Agent 1: /open <number>")
+    print("To load an old chat into Agent 2: /open2 <number>")
+    print("To delete a chat:                    /del <number>\n")
 
 
 def print_help():
     print("""
-Dostępne komendy:
-  --- WSPÓŁPRACA DWÓCH AGENTÓW ---
-  /chats lub /list        - pokazuje listę starych czatów z konta DeepSeek
-  /open <numer>           - ładuje stary czat z historią do Agenta 1 (Lidera!)
-  /open2 <numer>          - ładuje wybrany czat do Agenta 2 (gdy używa DeepSeeka)
-  /team on|off            - tryb zespołowy: każde polecenie idzie do obu naraz!
-  /dual <zadanie>         - oba agenty dostają to samo zadanie i współpracują aż OBA skończą
-  /dual <zad1> || <zad2>  - ręczne osobne zadania dla A1 i A2
-  /a1 <zadanie>           - zleca zadanie Agentowi 1 w tle
-  /a2 <zadanie>           - zleca zadanie Agentowi 2 w tle
-  /a1_engine <silnik>     - silnik A1: deepseek | gemini | hydrogen
-  /a2_engine <silnik>     - silnik A2: deepseek | gemini | hydrogen (możesz ustawić OBA na hydrogen!)
-  /ws split | shared      - shared = wspólny workspace (zalecane) | split = osobne
-  /status                 - stan obu agentów, ostatni powód zakończenia i ich czaty
-  /stop                   - zatrzymuje pracę agentów w tle
+Available commands:
+  --- TWO-AGENT COLLABORATION ---
+  /chats or /list         - list old chats from DeepSeek account
+  /open <number>          - load old chat with history into Agent 1 (Leader!)
+  /open2 <number>         - load chosen chat into Agent 2 (when using DeepSeek)
+  /team on|off            - team mode: every command goes to both at once!
+  /dual <task>            - both agents get the same task and collaborate until BOTH finish
+  /dual <task1> || <task2> - manual separate tasks for A1 and A2
+  /a1 <task>              - assign task to Agent 1 in background
+  /a2 <task>              - assign task to Agent 2 in background
+  /a1_engine <engine>     - A1 engine: deepseek | gemini | hydrogen
+  /a2_engine <engine>     - A2 engine: deepseek | gemini | hydrogen (you can set BOTH to hydrogen!)
+  /ws split | shared      - shared = common workspace (recommended) | split = separate
+  /status                 - state of both agents, last finish reason and their chats
+  /stop                   - stop background agents
 
-  --- SILNIKI I MODELE (Agent 1) ---
-  /hydrogen, /aistudio    - przełącza A1 na Google AI Studio (Hydrogen w Chrome)
-  /gemini                 - przełącza A1 na gemini.google.com
-  /deepseek               - przełącza A1 na DeepSeek
-  /models                 - lista modeli
-  /model <nazwa|nr>       - zmiana modelu A1
-  /think on|off           - tryb myślenia (DeepSeek R1 / Gemini)
-  /show on|off            - pokazywanie toku myślenia
-  /search on|off          - wyszukiwanie w internecie na żywo
+  --- ENGINES AND MODELS (Agent 1) ---
+  /hydrogen, /aistudio    - switch A1 to Google AI Studio (Hydrogen in Chrome)
+  /gemini                 - switch A1 to gemini.google.com
+  /deepseek               - switch A1 to DeepSeek
+  /models                 - list models
+  /model <name|nr>        - change A1 model
+  /think on|off           - thinking mode (DeepSeek R1 / Gemini)
+  /show on|off            - show thinking trace
+  /search on|off          - live web search
 
-  --- MENEDŻER CZATÓW ---
-  /new                    - nowy czat dla Agenta 1
-  /rename <tytuł>         - zmiana nazwy czatu A1
-  /del [numer]            - usunięcie czatu
+  --- CHAT MANAGER ---
+  /new                    - new chat for Agent 1
+  /rename <title>         - rename A1 chat
+  /del [number]           - delete chat
 
-  --- WEJŚCIE I SYSTEM PROMPT ---
-  /paste, /multi          - wklejanie wielu linijek (zakończ przez /end)
-  /file <ścieżka>         - wczytanie zadania z pliku tekstowego
-  /img <ścieżka>          - dołączenie obrazu/screenshotu do pytania
-  /sys [tekst|clear]      - ustawienie / podgląd / wyczyszczenie System Promptu
-  /timeout <sek>          - limit czasu komend RUN (domyslnie 90s, zakres 5-3600)
-  /autovision <0-4>       - ile swiezych obrazow auto-zalaczac po RUN (domyslnie 1)
-  /stats                  - statystyki sesji (cache, znaki, komendy)
-  /cacheclear             - wyczysc cache odczytow (wymus ponowny odczyt)
-  /help                   - ta pomoc
-  wyjdz, exit             - wyjście
+  --- INPUT AND SYSTEM PROMPT ---
+  /paste, /multi          - paste multiple lines (end with /end)
+  /file <path>            - load task from text file
+  /img <path>             - attach image/screenshot to prompt
+  /sys [text|clear]       - set / view / clear System Prompt
+  /timeout <sec>          - RUN command timeout (default 90s, range 5-3600)
+  /autovision <0-4>       - how many fresh images to auto-attach after RUN (default 1)
+  /stats                  - session stats (cache, chars, commands)
+  /cacheclear             - clear read cache (force re-read)
+  /help                   - this help
+  /msg <text>             - inject a message into running agent(s) at any time
+  exit                    - exit
 """)
 
 
@@ -1419,9 +1421,26 @@ class AgentManager:
         self.threads = {1: None, 2: None}
         self.stop_events = {1: threading.Event(), 2: threading.Event()}
         self.status = {
-            1: {"busy": False, "step": 0, "task": "", "last_reason": "Gotowy"},
-            2: {"busy": False, "step": 0, "task": "", "last_reason": "Gotowy"},
+            1: {"busy": False, "step": 0, "task": "", "last_reason": "Ready"},
+            2: {"busy": False, "step": 0, "task": "", "last_reason": "Ready"},
         }
+        self.inject_lock = threading.Lock()
+        self.inject_queue = {1: [], 2: []}
+
+    def queue_user_message(self, agent_id: int, text: str) -> bool:
+        """Queue a user message to inject into the running agent at its next step."""
+        text = (text or "").strip()
+        if not text:
+            return False
+        with self.inject_lock:
+            self.inject_queue[agent_id].append(text)
+        return True
+
+    def pop_user_messages(self, agent_id: int) -> list:
+        with self.inject_lock:
+            msgs = list(self.inject_queue[agent_id])
+            self.inject_queue[agent_id].clear()
+            return msgs
 
     def get_work_dir(self, agent_id: int) -> str:
         if not self.split_ws:
@@ -1438,13 +1457,13 @@ class AgentManager:
         if eng == "deepseek":
             b = self.bots[key]
             if not b.session_id:
-                b.create_session(title=f"(Agent {agent_id} nowy czat)")
+                b.create_session(title=f"(Agent {agent_id} new chat)")
             return b
         elif eng == "gemini":
             if not HAS_GEMINI:
                 raise RuntimeError(f"Problem z gemini_bot.py / gemini-webapi: {GEMINI_ERR}")
             if self.bots[key] is None:
-                safe_print(f"[Agent {agent_id}] Łączenie z Gemini Web...")
+                safe_print(f"[Agent {agent_id}] Connecting to Gemini Web...")
                 gb = GeminiBot()
                 gb.create_session()
                 self.bots[key] = gb
@@ -1477,11 +1496,11 @@ class AgentManager:
         self.get_bot(agent_id)
 
     def _standby_for_partner(self, agent_id: int, partner_id: int, prefix: str) -> bool:
-        safe_print(f"{prefix}[Gotowy — w trybie czuwania, dopóki AGENT {partner_id} pracuje...]")
+        safe_print(f"{prefix}[Ready - standing by while AGENT {partner_id} pracuje...]")
         while not self.stop_events[agent_id].is_set():
             if self.board.has_inbox(agent_id):
                 self.board.set_done(agent_id, False)
-                safe_print(f"{prefix}[Otrzymał nową wiadomość od AGENT {partner_id} — wznawia pracę!]")
+                safe_print(f"{prefix}[Got a new message from AGENT {partner_id} - resumes work!]")
                 return True
             if not self.status[partner_id]["busy"] or self.board.done_flags[partner_id]:
                 return False
@@ -1492,7 +1511,7 @@ class AgentManager:
     def _pause_before_next_message(self, agent_id: int, bot, prefix: str) -> bool:
         if self.engines[agent_id] == "hydrogen" or (HAS_AISTUDIO and isinstance(bot, AIStudioBot)):
             return True
-        safe_print(f"{prefix}[Anty-bot] Odczekuję {int(MIN_MSG_INTERVAL_SEC)}s przed wysłaniem kolejnej wiadomości...")
+        safe_print(f"{prefix}[Anti-bot] Waiting {int(MIN_MSG_INTERVAL_SEC)}s before sending next message...")
         return _interruptible_sleep(MIN_MSG_INTERVAL_SEC, stop_event=self.stop_events[agent_id])
 
     def run_task_sync(
@@ -1505,30 +1524,30 @@ class AgentManager:
         wait_for_initial_split: bool = False,
     ):
         if self.status[agent_id]["busy"]:
-            safe_print(f"[Agent {agent_id}] Jest już zajęty! Sprawdź /status lub zatrzymaj przez /stop.")
+            safe_print(f"[Agent {agent_id}] is already busy! Check /status or stop with /stop.")
             return
 
         self.stop_events[agent_id].clear()
-        self.status[agent_id] = {"busy": True, "step": 0, "task": task_text[:50], "last_reason": "Pracuje..."}
+        self.status[agent_id] = {"busy": True, "step": 0, "task": task_text[:50], "last_reason": "Working..."}
         eng_label = self.engines[agent_id].upper()
         partner_id = 2 if agent_id == 1 else 1
         work_dir = self.get_work_dir(agent_id)
         prefix = f"[AGENT {agent_id} | {eng_label}] " if parallel_mode else ""
         board = self.board if coop_mode else None
-        finish_reason = "Zakończono"
+        finish_reason = "Finished"
 
         try:
             bot = self.get_bot(agent_id)
 
             if coop_mode and wait_for_initial_split:
-                safe_print(f"{prefix}Czeka na briefing i podział zadań od AGENTA {partner_id}...")
+                safe_print(f"{prefix}Waiting for briefing and task split from AGENT {partner_id}...")
                 wait_deadline = time.time() + 180.0
                 while not self.board.initial_ready.is_set():
                     if self.stop_events[agent_id].is_set() or time.time() > wait_deadline:
                         break
                     self.board.initial_ready.wait(timeout=0.5)
                 if self.stop_events[agent_id].is_set():
-                    finish_reason = "Przerwano (/stop)"
+                    finish_reason = "Stopped (/stop)"
                     return
 
             include_base = self.first_turn[agent_id]
@@ -1539,18 +1558,18 @@ class AgentManager:
                 has_hist = getattr(bot, "is_loaded_history", False) or (getattr(bot, "parent_id", None) is not None)
                 if agent_id == 1 and has_hist:
                     role_hdr = (
-                        f"Jesteś AGENT 1 (STARY CZAT '{getattr(bot, 'current_title', '')}' z pełną historią i wiedzą o błędach!). "
-                        f"Wyślij AGENTOWI {partner_id} kompletny briefing przez [[MSG]]...[[END_MSG]]."
+                        f"You are AGENT 1 (OLD CHAT '{getattr(bot, 'current_title', '')}' with full history and error knowledge!). "
+                        f"Send AGENT {partner_id} a complete briefing via [[MSG]]...[[END_MSG]]."
                     )
                 else:
-                    role_hdr = f"Twoja rola: AGENT {agent_id}. Twój partner: AGENT {partner_id}."
+                    role_hdr = f"Your role: AGENT {agent_id}. Your partner: AGENT {partner_id}."
                 self.team_introduced[agent_id] = True
 
             snap = board.snapshot(work_dir) if board is not None else ""
             inbox = board.pop_inbox(agent_id) if board is not None else []
 
             effective_prompt = build_effective_prompt(
-                f"[POLECENIE UŻYTKOWNIKA]:\n{task_text}",
+                f"[USER REQUEST]:\n{task_text}",
                 include_base_sys=include_base,
                 team_rules_block=team_rules,
                 team_role_header=role_hdr,
@@ -1570,9 +1589,9 @@ class AgentManager:
                 self.status[agent_id]["step"] = step
 
                 if not parallel_mode:
-                    print(f"\n--- [Krok {step} | {eng_label}] ---")
+                    print(f"\n--- [Step {step} | {eng_label}] ---")
                 else:
-                    safe_print(f"\n{prefix}Krok {step} (katalog: {os.path.basename(work_dir)})...")
+                    safe_print(f"\n{prefix}Step {step} (katalog: {os.path.basename(work_dir)})...")
 
                 response = ""
                 ask_err = None
@@ -1589,28 +1608,28 @@ class AgentManager:
                         break
                     except Exception as e:
                         ask_err = e
-                        safe_print(f"\n{prefix}[Błąd połączenia (próba {net_try + 1}/2)]: {e}")
+                        safe_print(f"\n{prefix}[Connection error (attempt {net_try + 1}/2)]: {e}")
                         if net_try == 0 and not self.stop_events[agent_id].is_set():
                             _interruptible_sleep(4.0, stop_event=self.stop_events[agent_id])
 
                 if ask_err is not None:
                     imgs.clear()
-                    finish_reason = f"Błąd: {ask_err}"
+                    finish_reason = f"Error: {ask_err}"
                     if coop_mode and agent_id == 1:
                         self.board.initial_ready.set()
                     break
 
                 imgs.clear()
                 if self.stop_events[agent_id].is_set():
-                    finish_reason = "Przerwano (/stop)"
+                    finish_reason = "Stopped (/stop)"
                     break
 
                 if parallel_mode and isinstance(bot, DeepSeekBot) and response.strip():
-                    safe_print(f"\n{'=' * 60}\n{prefix}ODPOWIEDŹ (Krok {step}):\n{'=' * 60}\n{response}\n")
+                    safe_print(f"\n{'=' * 60}\n{prefix}RESPONSE (Step {step}):\n{'=' * 60}\n{response}\n")
 
                 if not response.strip():
-                    safe_print(f"{prefix}[Brak odpowiedzi serwera - przerywam pętlę]")
-                    finish_reason = "Pusta odpowiedź serwera"
+                    safe_print(f"{prefix}[No server response - breaking loop]")
+                    finish_reason = "Empty server response"
                     if coop_mode and agent_id == 1:
                         self.board.initial_ready.set()
                     break
@@ -1630,12 +1649,12 @@ class AgentManager:
                 if has_standalone_done(response):
                     if board is not None and board.must_report_before_done(agent_id) and done_rejects < 2:
                         done_rejects += 1
-                        safe_print(f"{prefix}[Odrzucono [[DONE]] — brak raportu [[MSG]] dla partnera AGENT {partner_id}!]")
+                        safe_print(f"{prefix}[Rejected [[DONE]] - no [[MSG]] report for partner AGENT {partner_id}!]")
                         reject_msg = (
-                            f"[SYSTEM — ODRZUCONO [[DONE]]]: Wykonałeś pracę lub testy, ale NIE wysłałeś partnerowi AGENT {partner_id} "
-                            "żadnego raportu z wynikami ani konkretnych poprawek przez [[MSG]]...[[END_MSG]]! "
-                            f"Pamiętaj: AGENT {partner_id} NIE WIDZI Twojego zwykłego tekstu w czacie. "
-                            "Wyślij teraz konkretne wnioski i kod poprawki w [[MSG]]...[[END_MSG]], a dopiero potem w osobnej linii napisz [[DONE]]."
+                            f"[SYSTEM - REJECTED [[DONE]]]: You did work or tests but did NOT send partner AGENT {partner_id} "
+                            "any report with results or concrete fixes via [[MSG]]...[[END_MSG]]! "
+                            f"Remember: AGENT {partner_id} does NOT see your plain text in chat. "
+                            "Now send concrete findings and fix code in [[MSG]]...[[END_MSG]], and only then write [[DONE]] on a separate line."
                         )
                         new_snap = board.snapshot(work_dir)
                         new_inbox = board.pop_inbox(agent_id)
@@ -1647,40 +1666,40 @@ class AgentManager:
                         )
                         imgs = new_imgs
                         if not self._pause_before_next_message(agent_id, bot, prefix):
-                            finish_reason = "Przerwano (/stop)"
+                            finish_reason = "Stopped (/stop)"
                             break
                         continue
 
                     if board is not None:
                         board.set_done(agent_id, True)
-                        board.add_event(agent_id, "Zgłosił [[DONE]]")
-                        safe_print(f"\n{prefix}[Zgłosił ukończenie swojej części: [[DONE]]]")
+                        board.add_event(agent_id, "Reported [[DONE]]")
+                        safe_print(f"\n{prefix}[Reported completion of its part: [[DONE]]]")
                         if self._standby_for_partner(agent_id, partner_id, prefix):
                             done_rejects = 0
                             new_snap = board.snapshot(work_dir)
                             new_inbox = board.pop_inbox(agent_id)
                             effective_prompt = build_effective_prompt(
-                                "Partner wysłał Ci wiadomość zanim zakończył pracę. Odczytaj ją i pomóż/popraw kod, a potem wyślij odpowiedź przez [[MSG]] i napisz [[DONE]].",
+                                "Partner sent you a message before finishing. Read it and help/fix code, then send a reply via [[MSG]] and write [[DONE]].",
                                 include_base_sys=False,
                                 board_snapshot=new_snap,
                                 inbox_msgs=new_inbox,
                             )
                             if not self._pause_before_next_message(agent_id, bot, prefix):
-                                finish_reason = "Przerwano (/stop)"
+                                finish_reason = "Stopped (/stop)"
                                 break
                             continue
                     else:
-                        safe_print(f"\n{prefix}[Zadanie ukończone: [[DONE]]]")
-                    finish_reason = "Ukończono ([[DONE]])"
+                        safe_print(f"\n{prefix}[Task completed: [[DONE]]]")
+                    finish_reason = "Completed ([[DONE]])"
                     break
 
                 if not files and not logs and not team_acts and not wants_wait and not new_imgs:
                     if not coop_mode:
-                        finish_reason = "Odpowiedź bez narzędzi (1 krok)"
+                        finish_reason = "Response without tools (1 step)"
                         break
                     empty_nudges += 1
                     if empty_nudges > 2:
-                        finish_reason = "Zakończono (3x brak akcji)"
+                        finish_reason = "Finished (3x no actions)"
                         if board is not None:
                             board.set_done(agent_id, True)
                             if self._standby_for_partner(agent_id, partner_id, prefix):
@@ -1688,20 +1707,20 @@ class AgentManager:
                                 new_snap = board.snapshot(work_dir)
                                 new_inbox = board.pop_inbox(agent_id)
                                 effective_prompt = build_effective_prompt(
-                                    "Partner wysłał Ci wiadomość. Kontynuuj pracę.",
+                                    "Partner sent you a message. Continue working.",
                                     include_base_sys=False,
                                     board_snapshot=new_snap,
                                     inbox_msgs=new_inbox,
                                 )
                                 if not self._pause_before_next_message(agent_id, bot, prefix):
-                                    finish_reason = "Przerwano (/stop)"
+                                    finish_reason = "Stopped (/stop)"
                                     break
                                 continue
                         break
 
                     nudge_msg = (
-                        "Nie użyłeś żadnego znacznika narzędzi ([[FILE:...]], [[READ:...]], [[RUN]], [[SCREENSHOT:...]], [[MSG]]...[[END_MSG]]) "
-                        "ani nie napisałeś [[DONE]]. Pamiętaj, że partner widzi tylko bloki [[MSG]] i pliki. Użyj narzędzi albo wyślij raport i napisz [[DONE]]."
+                        "You used no tool tags ([[FILE:...]], [[READ:...]], [[RUN]], [[SCREENSHOT:...]], [[MSG]]...[[END_MSG]]) "
+                        "nor wrote [[DONE]]. Remember the partner sees only [[MSG]] blocks and files. Use tools or send a report and write [[DONE]]."
                     )
                     new_snap = board.snapshot(work_dir) if board is not None else ""
                     new_inbox = board.pop_inbox(agent_id) if board is not None else []
@@ -1712,7 +1731,7 @@ class AgentManager:
                         inbox_msgs=new_inbox,
                     )
                     if not self._pause_before_next_message(agent_id, bot, prefix):
-                        finish_reason = "Przerwano (/stop)"
+                        finish_reason = "Stopped (/stop)"
                         break
                     continue
 
@@ -1724,26 +1743,29 @@ class AgentManager:
                         self.board.wake_events[agent_id].wait(timeout=10.0)
                         self.board.wake_events[agent_id].clear()
                     else:
-                        logs += f"\n[INFO]: AGENT {partner_id} już zakończył swoją część."
+                        logs += f"\n[INFO]: AGENT {partner_id} already finished its part."
 
                 feedback = []
                 if logs:
-                    feedback.append(f"Wynik:\n{logs}")
+                    feedback.append(f"Result:\n{logs}")
                 if files:
-                    feedback.append(f"Zapisano: {', '.join(files)}.")
+                    feedback.append(f"Saved: {', '.join(files)}.")
                 if new_imgs:
                     img_names = [os.path.relpath(p, work_dir) for p in new_imgs]
-                    feedback.append(f"Załączone obrazy: {img_names}.")
+                    feedback.append(f"Attached images: {img_names}.")
                 if team_acts and not files and not logs and not new_imgs:
-                    feedback.append("Tablica/wiadomość zaktualizowana.")
+                    feedback.append("Board/message updated.")
                 if not feedback and wants_wait:
-                    feedback.append("Wznowiono po oczekiwaniu.")
+                    feedback.append("Resumed after waiting.")
 
                 if coop_mode:
-                    feedback.append(f"Kontynuuj (raport przez [[MSG]]...[[END_MSG]]) lub zakończ ([[DONE]]).")
+                    feedback.append(f"Continue (report via [[MSG]]...[[END_MSG]]) or finish ([[DONE]]).")
                 else:
-                    feedback.append(f"Kontynuuj lub zakończ ([[DONE]]).")
+                    feedback.append(f"Continue or finish ([[DONE]]).")
 
+                _umsg = self.pop_user_messages(agent_id)
+                if _umsg:
+                    feedback.append("[USER MESSAGE - injected while you were working]:\n" + "\n".join(_umsg))
                 next_msg = "\n\n".join(feedback)
                 imgs = new_imgs
 
@@ -1757,17 +1779,17 @@ class AgentManager:
                 )
 
                 if not self._pause_before_next_message(agent_id, bot, prefix):
-                    finish_reason = "Przerwano (/stop)"
+                    finish_reason = "Stopped (/stop)"
                     break
 
             if step >= MAX_SAFETY_STEPS:
-                finish_reason = f"Osiągnięto limit {MAX_SAFETY_STEPS} kroków"
+                finish_reason = f"Reached limit {MAX_SAFETY_STEPS} steps"
             elif self.stop_events[agent_id].is_set():
-                finish_reason = "Przerwano (/stop)"
+                finish_reason = "Stopped (/stop)"
 
         except Exception as e:
-            finish_reason = f"Błąd krytyczny: {e}"
-            safe_print(f"{prefix}[Błąd krytyczny Agenta {agent_id}]: {e}")
+            finish_reason = f"Critical error: {e}"
+            safe_print(f"{prefix}[Agent critical error {agent_id}]: {e}")
             if coop_mode and agent_id == 1:
                 self.board.initial_ready.set()
         finally:
@@ -1778,7 +1800,7 @@ class AgentManager:
                 if agent_id == 1:
                     self.board.initial_ready.set()
             if parallel_mode:
-                safe_print(f"{prefix}[Zakończył pracę: {finish_reason}]")
+                safe_print(f"{prefix}[Finished: {finish_reason}]")
 
     def start_background(
         self,
@@ -1790,7 +1812,7 @@ class AgentManager:
         wait_for_initial_split: bool = False,
     ):
         if self.status[agent_id]["busy"]:
-            safe_print(f"[Agent {agent_id}] Już pracuje! Poczekaj lub użyj /stop.")
+            safe_print(f"[Agent {agent_id}] Already working! Wait or use /stop.")
             return None
 
         def _target():
@@ -1819,17 +1841,17 @@ class AgentManager:
         self.team_introduced[1] = False
         self.team_introduced[2] = False
         if self.engines[1] == "hydrogen" and self.engines[2] == "hydrogen":
-            print("[Info] Oba agenty działają na Hydrogen w dwóch osobnych oknach Chrome — upewnij się, że w obu po prawej wybrano Hydrogen!")
+            print("[Info] Both agents run on Hydrogen in two separate Chrome windows - make sure Hydrogen is selected on the right in both!")
         if self.split_ws:
-            print("[Uwaga] Masz /ws split — we wspólnym projekcie lepiej użyć /ws shared, żeby widziały swoje pliki.")
+            print("[Note] You have /ws split - for a shared project better use /ws shared so they see each other's files.")
 
         b1 = self.get_bot(1)
         b2 = self.get_bot(2)
         t1_name = getattr(b1, "current_title", self.engines[1])
         t2_name = getattr(b2, "current_title", self.engines[2])
-        print("\n[ZESPÓŁ START]")
-        print(f"  AGENT 1 (Lider)  [{self.engines[1].upper()}]: czat '{t1_name}'")
-        print(f"  AGENT 2 (Partner)[{self.engines[2].upper()}]: czat '{t2_name}'")
+        print("\n[TEAM START]")
+        print(f"  AGENT 1 (Leader) [{self.engines[1].upper()}]: chat '{t1_name}'")
+        print(f"  AGENT 2 (Partner)[{self.engines[2].upper()}]: chat '{t2_name}'")
 
         th1 = self.start_background(
             1,
@@ -1849,14 +1871,14 @@ class AgentManager:
         )
         try:
             self.wait_threads_interruptible(th1, th2)
-            print("\n[ZESPÓŁ KONIEC] Oba agenty zakończyły współpracę.\n")
+            print("\n[TEAM END] Both agents finished collaboration.\n")
         except KeyboardInterrupt:
             self.stop_events[1].set()
             self.stop_events[2].set()
             self.board.initial_ready.set()
             self.board.wake_events[1].set()
             self.board.wake_events[2].set()
-            print("\n[Przerwano oba agenty (Ctrl+C)]")
+            print("\n[Interrupted both agents (Ctrl+C)]")
 
     def close_all(self):
         self.stop_events[1].set()
@@ -1878,35 +1900,35 @@ def resolve_task_input(arg: str):
         _, _, fpath = s.partition(" ")
         fpath = fpath.strip().strip("'\"")
         if not fpath or not os.path.exists(fpath):
-            print(f"[Błąd]: Nie znaleziono pliku: '{fpath}'")
+            print(f"[Error]: File not found: '{fpath}'")
             return ""
         with open(fpath, "r", encoding="utf-8", errors="replace") as f:
             txt = f.read().strip()
-        print(f"[Wczytano {len(txt)} znaków z pliku {fpath}]")
+        print(f"[Loaded {len(txt)} chars from file {fpath}]")
         return txt
     return s
 
 
 def main():
     print("=" * 74)
-    print("  Agent Kodujący ZESPOŁOWY + Auto-Vision (Tagi [[...]] dla AI Studio)")
+    print("  TEAM Coding Agent + Auto-Vision ([[...]] tags for AI Studio)")
     print("=" * 74)
-    print(f"Domyślny katalog roboczy: {SHARED_DIR}")
+    print(f"Default working directory: {SHARED_DIR}")
 
     cur_sys = get_custom_system_prompt()
     if cur_sys:
-        print("[System Prompt]: Aktywny (z pliku system.txt)")
+        print("[System Prompt]: Active (from system.txt)")
 
     mgr = AgentManager()
-    print("Łączenie z kontem DeepSeek (Agent 1)...")
+    print("Connecting to DeepSeek account (Agent 1)...")
     try:
         bot1 = mgr.get_bot(1)
-        print(f"Połączono! Agent 1 (DeepSeek) gotowy. ID: {bot1.session_id}")
+        print(f"Connected! Agent 1 (DeepSeek) ready. ID: {bot1.session_id}")
     except Exception as e:
-        print(f"[Uwaga] Błąd logowania DeepSeek: {e}")
-        print("Możesz przełączyć na /hydrogen lub /gemini.")
+        print(f"[Note] DeepSeek login error: {e}")
+        print("You can switch to /hydrogen or /gemini.")
 
-    print("Wskazówka: Dla 2x Hydrogen wpisz: /a1_engine hydrogen, potem /a2_engine hydrogen, potem /team on!\n")
+    print("Tip: for 2x Hydrogen type: /a1_engine hydrogen, then /a2_engine hydrogen, then /team on!\n")
 
     cached_models = []
     pending_images = []
@@ -1933,10 +1955,10 @@ def main():
                 _r = _s["reads"]
                 _h = _s["read_cache_hits"]
                 _p = (100.0 * _h / _r) if _r else 0.0
-                print("\n=== PODSUMOWANIE SESJI ===")
-                print(f"  Odczyty: {_r}, cache hits: {_h} ({_p:.1f}% oszczednosci)")
-                print(f"  Komendy RUN: {_s['cmds']}, patche: {_s['patches']}, pliki: {_s['files_written']}")
-                print(f"  Znaki wyslane: {_s['chars_sent']}")
+                print("\n=== SESSION SUMMARY ===")
+                print(f"  Reads: {_r}, cache hits: {_h} ({_p:.1f}% saved)")
+                print(f"  RUN commands: {_s['cmds']}, patche: {_s['patches']}, pliki: {_s['files_written']}")
+                print(f"  Chars sent: {_s['chars_sent']}")
                 print("===========================\n")
                 break
 
@@ -1947,14 +1969,14 @@ def main():
             if low.startswith("/team"):
                 _, _, t_arg = raw_input.partition(" ")
                 mgr.team_mode = parse_toggle(t_arg, mgr.team_mode)
-                print(f"[Tryb zespołowy 2 agentów]: {'WŁĄCZONY (A1 wprowadza A2 i współpracują)' if mgr.team_mode else 'WYŁĄCZONY (działa sam A1)'}")
+                print(f"[2-agent team mode]: {'ON (A1 briefs A2 and they collaborate)' if mgr.team_mode else 'OFF (A1 works alone)'}")
                 continue
 
             if low.startswith("/dual"):
                 _, _, d_arg = raw_input.partition(" ")
                 d_arg = d_arg.strip()
                 if not d_arg:
-                    print("Użycie: /dual <wspólne zadanie>  LUB  /dual <zadanie 1> || <zadanie 2>")
+                    print("Usage: /dual <shared task>  OR  /dual <task 1> || <task 2>")
                     continue
 
                 if "||" in d_arg:
@@ -1963,17 +1985,17 @@ def main():
                     t2 = resolve_task_input(t2)
                     if not t1 or not t2:
                         continue
-                    print(f"\n[DUAL NIEZALEŻNY] Agent 1 ({mgr.engines[1]}) || Agent 2 ({mgr.engines[2]})")
+                    print(f"\n[DUAL INDEPENDENT] Agent 1 ({mgr.engines[1]}) || Agent 2 ({mgr.engines[2]})")
                     th1 = mgr.start_background(1, t1, pending_images=pending_images, stagger_sec=0.0, coop_mode=False)
                     th2 = mgr.start_background(2, t2, stagger_sec=1.5, coop_mode=False)
                     pending_images.clear()
                     try:
                         mgr.wait_threads_interruptible(th1, th2)
-                        print("\n[DUAL KONIEC]\n")
+                        print("\n[DUAL END]\n")
                     except KeyboardInterrupt:
                         mgr.stop_events[1].set()
                         mgr.stop_events[2].set()
-                        print("\n[Przerwano oba agenty (Ctrl+C)]")
+                        print("\n[Interrupted both agents (Ctrl+C)]")
                 else:
                     task_txt = resolve_task_input(d_arg)
                     if task_txt:
@@ -1985,18 +2007,26 @@ def main():
                 _, _, task_part = raw_input.partition(" ")
                 task_txt = resolve_task_input(task_part)
                 if task_txt:
-                    mgr.start_background(1, task_txt, pending_images=pending_images)
-                    pending_images.clear()
-                    print(f"[Agent 1 ({mgr.engines[1]}) uruchomiony w tle!]")
+                    if mgr.status[1]["busy"]:
+                        mgr.queue_user_message(1, task_txt)
+                        print("[Injected message to running Agent 1 - delivered at next step]")
+                    else:
+                        mgr.start_background(1, task_txt, pending_images=pending_images)
+                        pending_images.clear()
+                        print(f"[Agent 1 ({mgr.engines[1]}) uruchomiony w tle!]")
                 continue
 
             elif low.startswith("/a2 "):
                 _, _, task_part = raw_input.partition(" ")
                 task_txt = resolve_task_input(task_part)
                 if task_txt:
-                    mgr.start_background(2, task_txt, pending_images=pending_images)
-                    pending_images.clear()
-                    print(f"[Agent 2 ({mgr.engines[2]}) uruchomiony w tle!]")
+                    if mgr.status[2]["busy"]:
+                        mgr.queue_user_message(2, task_txt)
+                        print("[Injected message to running Agent 2 - delivered at next step]")
+                    else:
+                        mgr.start_background(2, task_txt, pending_images=pending_images)
+                        pending_images.clear()
+                        print(f"[Agent 2 ({mgr.engines[2]}) uruchomiony w tle!]")
                 continue
 
             elif low.startswith("/a1_engine"):
@@ -2004,18 +2034,18 @@ def main():
                 try:
                     mgr.set_engine(1, e_arg)
                     cached_models = []
-                    print(f"[Agent 1] Ustawiono silnik: {mgr.engines[1].upper()}")
+                    print(f"[Agent 1] Engine set: {mgr.engines[1].upper()}")
                 except Exception as e:
-                    print(f"[Błąd Agent 1]: {e}")
+                    print(f"[Agent 1 error]: {e}")
                 continue
 
             elif low.startswith("/a2_engine"):
                 _, _, e_arg = raw_input.partition(" ")
                 try:
                     mgr.set_engine(2, e_arg)
-                    print(f"[Agent 2] Ustawiono silnik: {mgr.engines[2].upper()}")
+                    print(f"[Agent 2] Engine set: {mgr.engines[2].upper()}")
                 except Exception as e:
-                    print(f"[Błąd Agent 2]: {e}")
+                    print(f"[Agent 2 error]: {e}")
                 continue
 
             elif low.startswith("/ws"):
@@ -2025,24 +2055,24 @@ def main():
                     mgr.split_ws = True
                     os.makedirs(SPLIT_DIR_1, exist_ok=True)
                     os.makedirs(SPLIT_DIR_2, exist_ok=True)
-                    print(f"[Workspace] Tryb SPLIT: A1 -> {SPLIT_DIR_1} | A2 -> {SPLIT_DIR_2}")
+                    print(f"[Workspace] SPLIT mode: A1 -> {SPLIT_DIR_1} | A2 -> {SPLIT_DIR_2}")
                 elif w_arg == "shared":
                     mgr.split_ws = False
-                    print(f"[Workspace] Tryb SHARED: oba agenty piszą w {SHARED_DIR}")
+                    print(f"[Workspace] SHARED mode: both agents write in {SHARED_DIR}")
                 else:
-                    print(f"[Workspace] Obecny tryb: {'SPLIT (osobne)' if mgr.split_ws else 'SHARED (wspólny)'}")
+                    print(f"[Workspace] Current mode: {'SPLIT (separate)' if mgr.split_ws else 'SHARED (common)'}")
                 continue
 
             elif low == "/status":
                 for aid in (1, 2):
                     st = mgr.status[aid]
                     b = mgr.peek_bot(aid)
-                    ctitle = getattr(b, "current_title", "(nieuruchomiony)") if b else "(nieuruchomiony)"
-                    hist_tag = " [stary czat z historią]" if getattr(b, "is_loaded_history", False) else ""
+                    ctitle = getattr(b, "current_title", "(not started)") if b else "(not started)"
+                    hist_tag = " [old chat with history]" if getattr(b, "is_loaded_history", False) else ""
                     stan = (
-                        f"PRACUJE (krok {st['step']}, zadanie: '{st['task']}...')"
+                        f"WORKING (step {st['step']}, task: '{st['task']}...')"
                         if st["busy"]
-                        else f"WOLNY ({st['last_reason']})"
+                        else f"IDLE ({st['last_reason']})"
                     )
                     print(f"  Agent {aid} [{mgr.engines[aid].upper()} | '{ctitle}'{hist_tag} | {os.path.basename(mgr.get_work_dir(aid))}]: {stan}")
                 continue
@@ -2053,122 +2083,138 @@ def main():
                 mgr.board.initial_ready.set()
                 mgr.board.wake_events[1].set()
                 mgr.board.wake_events[2].set()
-                print("[Wysłano sygnał STOP do obu agentów w tle]")
+                print("[Sent STOP signal to both background agents]")
+                continue
+
+            elif low.startswith("/msg "):
+                _mtext = raw_input.partition(" ")[2].strip()
+                if not _mtext:
+                    print("Usage: /msg <text>  (injects message to running agents)")
+                    continue
+                _q = []
+                for _aid in (1, 2):
+                    if mgr.status[_aid]["busy"]:
+                        mgr.queue_user_message(_aid, _mtext)
+                        _q.append(_aid)
+                if _q:
+                    print(f"[Injected message to running agent(s) {_q} - delivered at next step]")
+                else:
+                    print("[No agent is running. Use /a1, /a2 or /dual, or type plain text to run Agent 1.]")
                 continue
 
             elif low in ("/hydrogen", "/aistudio"):
                 try:
                     mgr.set_engine(1, "hydrogen")
                     cached_models = []
-                    print("[Agent 1] Przełączono na: AI STUDIO (Hydrogen)")
+                    print("[Agent 1] Switched to: AI STUDIO (Hydrogen)")
                 except Exception as e:
-                    print(f"[Błąd AI Studio]: {e}")
+                    print(f"[AI Studio error]: {e}")
                 continue
 
             elif low == "/gemini":
                 try:
                     mgr.set_engine(1, "gemini")
                     cached_models = []
-                    print(f"[Agent 1] Przełączono na: GEMINI | Model: {mgr.get_bot(1).model}")
+                    print(f"[Agent 1] Switched to: GEMINI | Model: {mgr.get_bot(1).model}")
                 except Exception as e:
-                    print(f"[Błąd Gemini]: {e}")
+                    print(f"[Gemini error]: {e}")
                 continue
 
             elif low == "/deepseek":
                 try:
                     mgr.set_engine(1, "deepseek")
                     cached_models = []
-                    print("[Agent 1] Przełączono na: DEEPSEEK")
+                    print("[Agent 1] Switched to: DEEPSEEK")
                 except Exception as e:
-                    print(f"[Błąd DeepSeek]: {e}")
+                    print(f"[DeepSeek error]: {e}")
                 continue
 
             elif low.startswith("/token") or low.startswith("/refresh"):
-                print("[Token] Odswiezam token DeepSeek przez przegladarke...")
+                print("[Token] Refreshing DeepSeek token via browser...")
                 try:
                     new_tok = _refresh_tok(interactive=True, login_timeout=300, headless=False)
                 except Exception as _e:
-                    print(f"[Token] Blad: {_e}")
+                    print(f"[Token] Error: {_e}")
                     new_tok = ""
                 if new_tok:
                     _update_token(new_tok)
-                    print(f"[Token] Zapisany (dlugosc: {len(new_tok)}).")
+                    print(f"[Token] Saved (length: {len(new_tok)}).")
                 else:
-                    print("[Token] Nie udalo sie odswiezyc.")
+                    print("[Token] Failed to refresh.")
                 continue
 
             elif low.startswith("/timeout"):
                 _, _, t_arg = raw_input.partition(" ")
                 t_arg = t_arg.strip()
                 if not t_arg:
-                    print(f"[Timeout komend RUN]: {RUN_TIMEOUT_SEC}s (uzyj: /timeout <sekundy>)")
+                    print(f"[RUN command timeout]: {RUN_TIMEOUT_SEC}s (use: /timeout <seconds>)")
                     continue
                 try:
                     new_t = int(t_arg)
                     if new_t < 5 or new_t > 3600:
-                        print("[Blad] Dozwolony zakres: 5-3600 sekund.")
+                        print("[Error] Allowed range: 5-3600 seconds.")
                         continue
                     RUN_TIMEOUT_SEC = new_t
-                    print(f"[Timeout komend RUN] ustawiono na {RUN_TIMEOUT_SEC}s")
+                    print(f"[RUN command timeout] set to {RUN_TIMEOUT_SEC}s")
                 except ValueError:
-                    print("[Blad] Podaj liczbe sekund.")
+                    print("[Error] Provide a number of seconds.")
                 continue
 
             elif low.startswith("/autovision"):
                 _, _, t_arg = raw_input.partition(" ")
                 t_arg = t_arg.strip()
                 if not t_arg:
-                    print(f"[Auto-Vision]: {AUTO_VISION_MAX} obraz(y) na komende RUN (uzyj: /autovision 0-4)")
+                    print(f"[Auto-Vision]: {AUTO_VISION_MAX} image(s) per RUN command (use: /autovision 0-4)")
                     continue
                 try:
                     n = int(t_arg)
                     if n < 0 or n > 4:
-                        print("[Blad] Dozwolony zakres: 0-4.")
+                        print("[Error] Allowed range: 0-4.")
                         continue
                     AUTO_VISION_MAX = n
-                    print(f"[Auto-Vision] ustawiono na {AUTO_VISION_MAX} obraz(y) na komende RUN")
+                    print(f"[Auto-Vision] set to {AUTO_VISION_MAX} image(s) per RUN command")
                 except ValueError:
-                    print("[Blad] Podaj liczbe 0-4.")
+                    print("[Error] Provide a number 0-4.")
                 continue
 
             elif low == "/stats":
                 hits = STATS["read_cache_hits"]
                 reads = STATS["reads"]
                 pct = (100.0 * hits / reads) if reads else 0.0
-                print("\n=== STATYSTYKI SESJI ===")
-                print(f"  Odczyty plikow:     {reads}")
-                print(f"  Cache hits (oszcz.):{hits} ({pct:.1f}%)")
-                print(f"  Znaki wyslane:      {STATS['chars_sent']}")
-                print(f"  Komendy RUN:        {STATS['cmds']}")
-                print(f"  Patche:             {STATS['patches']}")
-                print(f"  Pliki zapisane:     {STATS['files_written']}")
+                print("\n=== SESSION STATS ===")
+                print(f"  Files read:         {reads}")
+                print(f"  Cache hits (saved): {hits} ({pct:.1f}%)")
+                print(f"  Chars sent:         {STATS['chars_sent']}")
+                print(f"  RUN commands:       {STATS['cmds']}")
+                print(f"  Patches:            {STATS['patches']}")
+                print(f"  Files written:      {STATS['files_written']}")
                 print("=========================\n")
                 continue
 
             elif low in ("/cacheclear", "/clearcache", "/cache", "/flushcache"):
                 with READ_CACHE_LOCK:
                     READ_CACHE.clear()
-                print("[Cache odczytow] wyczyszczony.")
+                print("[Read cache] cleared.")
                 continue
 
             elif low == "/models":
                 b = mgr.get_bot(1)
                 cached_models = b.list_models()
-                print(f"\nDostępne modele (Agent 1: {mgr.engines[1]}):")
+                print(f"\nAvailable models (Agent 1: {mgr.engines[1]}):")
                 for idx, m in enumerate(cached_models, 1):
                     print(f"  {idx}. {m}")
-                print("Użyj: /model <numer_lub_nazwa>\n")
+                print("Use: /model <number_or_name>\n")
                 continue
 
             elif low.startswith("/model"):
                 if mgr.engines[1] == "hydrogen":
-                    print("[Info] W AI Studio model zmieniasz w oknie Chrome po prawej stronie.")
+                    print("[Info] In AI Studio change the model in the Chrome window on the right.")
                     continue
                 b = mgr.get_bot(1)
                 _, _, m_arg = raw_input.partition(" ")
                 m_arg = m_arg.strip()
                 if not m_arg:
-                    print(f"Obecny model: {getattr(b, 'model', mgr.engines[1])}")
+                    print(f"Current model: {getattr(b, 'model', mgr.engines[1])}")
                     continue
                 if m_arg.isdigit():
                     if not cached_models:
@@ -2177,23 +2223,23 @@ def main():
                     if 0 <= idx < len(cached_models):
                         m_arg = cached_models[idx]
                     else:
-                        print("Nieprawidłowy numer modelu.")
+                        print("Invalid model number.")
                         continue
 
                 if mgr.engines[1] == "gemini":
                     try:
                         b.set_model(m_arg)
                         mgr.first_turn[1] = True
-                        print(f"[Gemini] Zmieniono model na: {b.model}")
+                        print(f"[Gemini] Model changed to: {b.model}")
                     except Exception as e:
-                        print(f"[Błąd zmiany modelu]: {e}")
+                        print(f"[Model change error]: {e}")
                 else:
                     if "r1" in m_arg.lower() or "reasoner" in m_arg.lower():
                         b.thinking_enabled = True
-                        print("[DeepSeek] Tryb: deepseek-reasoner (Thinking ON)")
+                        print("[DeepSeek] Mode: deepseek-reasoner (Thinking ON)")
                     else:
                         b.thinking_enabled = False
-                        print("[DeepSeek] Tryb: deepseek-chat (Thinking OFF)")
+                        print("[DeepSeek] Mode: deepseek-chat (Thinking OFF)")
                 continue
 
             elif low.startswith("/think"):
@@ -2201,23 +2247,23 @@ def main():
                 _, _, t_arg = raw_input.partition(" ")
                 if mgr.engines[1] == "deepseek":
                     b.thinking_enabled = parse_toggle(t_arg, b.thinking_enabled)
-                    print(f"[DeepSeek] Myślenie: {'ON' if b.thinking_enabled else 'OFF'}")
+                    print(f"[DeepSeek] Thinking: {'ON' if b.thinking_enabled else 'OFF'}")
                 elif mgr.engines[1] == "gemini":
                     cur_think = ("pro" in b.model.lower() or "thinking" in b.model.lower())
                     want_think = parse_toggle(t_arg, cur_think)
                     new_m = "BASIC_PRO" if want_think else "BASIC_FLASH"
                     b.set_model(new_m)
                     mgr.first_turn[1] = True
-                    print(f"[Gemini] Myślenie: {'ON' if want_think else 'OFF'} ({new_m})")
+                    print(f"[Gemini] Thinking: {'ON' if want_think else 'OFF'} ({new_m})")
                 else:
-                    print("[Info] W AI Studio budżet myślenia ustawiasz w Chrome.")
+                    print("[Info] In AI Studio set the thinking budget in Chrome.")
                 continue
 
             elif low.startswith("/show"):
                 b = mgr.get_bot(1)
                 _, _, s_arg = raw_input.partition(" ")
                 b.show_thoughts = parse_toggle(s_arg, b.show_thoughts)
-                print(f"[Pokazywanie myśli]: {'TAK' if b.show_thoughts else 'NIE'}")
+                print(f"[Show thoughts]: {'TAK' if b.show_thoughts else 'NIE'}")
                 continue
 
             elif low.startswith("/search"):
@@ -2225,29 +2271,29 @@ def main():
                 _, _, s_arg = raw_input.partition(" ")
                 if mgr.engines[1] == "deepseek":
                     b.search_enabled = parse_toggle(s_arg, b.search_enabled)
-                    print(f"[DeepSeek] Szukanie w sieci: {'ON' if b.search_enabled else 'OFF'}")
+                    print(f"[DeepSeek] Web search: {'ON' if b.search_enabled else 'OFF'}")
                 elif mgr.engines[1] == "gemini":
                     b.search_hint = parse_toggle(s_arg, b.search_hint)
                     print(f"[Gemini] @Google Search: {'ON' if b.search_hint else 'OFF'}")
                 else:
-                    print("[Info] W AI Studio Google Search włączasz po prawej w Chrome.")
+                    print("[Info] In AI Studio enable Google Search on the right in Chrome.")
                 continue
 
             elif low.startswith("/img"):
                 _, _, img_arg = raw_input.partition(" ")
                 img_arg = img_arg.strip().strip("'\"")
                 if not img_arg:
-                    print("Podaj ścieżkę obrazu, np.: /img workspace\\ekran.png")
+                    print("Provide an image path, e.g.: /img workspace\\screen.png")
                     continue
                 if not os.path.exists(img_arg):
                     ws_try = os.path.join(SHARED_DIR, img_arg)
                     if os.path.exists(ws_try):
                         img_arg = ws_try
                     else:
-                        print(f"[Błąd] Nie znaleziono obrazu: '{img_arg}'")
+                        print(f"[Error] Image not found: '{img_arg}'")
                         continue
                 pending_images.append(os.path.abspath(img_arg))
-                print(f"[Dołączono obraz]: {img_arg}")
+                print(f"[Image attached]: {img_arg}")
                 continue
 
             elif low in ("/chats", "/list", "/menu"):
@@ -2256,7 +2302,7 @@ def main():
 
             elif low.startswith("/open2"):
                 if mgr.engines[2] != "deepseek":
-                    print("[Info] /open2 działa gdy Agent 2 ma silnik DeepSeek.")
+                    print("[Info] /open2 works when Agent 2 uses the DeepSeek engine.")
                     continue
                 b1 = mgr.get_bot(1)
                 b2 = mgr.get_bot(2)
@@ -2274,16 +2320,16 @@ def main():
                     ok, n_msgs, prev = b2.open_session(target["id"], target["title"])
                     if ok:
                         mgr.first_turn[2] = False
-                        print(f"\n[Agent 2 załadował czat #{arg}]: '{target['title']}' ({n_msgs} wiadomości)")
+                        print(f"\n[Agent 2 loaded chat #{arg}]: '{target['title']}' ({n_msgs} messages)")
                         if prev:
-                            print(f"   Ostatnia wiadomość: {prev}...")
+                            print(f"   Last message: {prev}...")
                 else:
-                    print("Nieprawidłowy numer czatu.")
+                    print("Invalid chat number.")
                 continue
 
             elif low.startswith("/open"):
                 if mgr.engines[1] != "deepseek":
-                    print("[Info] /open działa gdy Agent 1 ma silnik DeepSeek.")
+                    print("[Info] /open works when Agent 1 uses the DeepSeek engine.")
                     continue
                 b = mgr.get_bot(1)
                 _, _, arg = raw_input.partition(" ")
@@ -2299,11 +2345,11 @@ def main():
                     ok, n_msgs, prev = b.open_session(target["id"], target["title"])
                     if ok:
                         mgr.first_turn[1] = (n_msgs == 0)
-                        print(f"\n[Agent 1 załadował stary czat #{arg}]: '{target['title']}' ({n_msgs} wiadomości)")
+                        print(f"\n[Agent 1 loaded old chat #{arg}]: '{target['title']}' ({n_msgs} messages)")
                         if prev:
-                            print(f"   Ostatnia wiadomość: {prev}...")
+                            print(f"   Last message: {prev}...")
                 else:
-                    print("Nieprawidłowy numer czatu.")
+                    print("Invalid chat number.")
                 continue
 
             elif low == "/new":
@@ -2312,24 +2358,24 @@ def main():
                 mgr.first_turn[1] = True
                 mgr.team_introduced[1] = False
                 pending_images.clear()
-                print("\n[Utworzono nowy czat dla Agenta 1]")
+                print("\n[Created new chat for Agent 1]")
                 continue
 
             elif low.startswith("/rename"):
                 if mgr.engines[1] != "deepseek":
-                    print("[Info] /rename działa tylko w DeepSeek.")
+                    print("[Info] /rename works only with DeepSeek.")
                     continue
                 b = mgr.get_bot(1)
                 _, _, title_arg = raw_input.partition(" ")
                 title_arg = title_arg.strip()
                 if title_arg:
                     b.rename_session(b.session_id, title_arg)
-                    print(f"[Zmieniono tytuł na]: {title_arg}")
+                    print(f"[Title changed to]: {title_arg}")
                 continue
 
             elif low.startswith("/del"):
                 if mgr.engines[1] != "deepseek":
-                    print("[Info] /del działa tylko w DeepSeek.")
+                    print("[Info] /del works only with DeepSeek.")
                     continue
                 b = mgr.get_bot(1)
                 _, _, del_arg = raw_input.partition(" ")
@@ -2341,15 +2387,15 @@ def main():
                     if 0 <= d_idx < len(b.cached_sessions):
                         target_sid = b.cached_sessions[d_idx]["id"]
                         target_name = b.cached_sessions[d_idx]["title"]
-                if input(f"Usunąć czat '{target_name}'? (t/n) > ").strip().lower() in ("t", "tak", "y"):
+                if input(f"Delete chat '{target_name}'? (y/n) > ").strip().lower() in ("t", "tak", "y"):
                     b.delete_session(target_sid)
-                    print("[Usunięto czat]")
+                    print("[Chat deleted]")
                 continue
 
             elif low in ("/paste", "/multi"):
                 task_text = read_multiline_input()
                 if not task_text:
-                    print("[Anulowano - pusty tekst]")
+                    print("[Cancelled - empty text]")
                     continue
 
             elif raw_input.startswith("/file"):
@@ -2362,16 +2408,26 @@ def main():
                 sys_arg = sys_arg.strip()
                 if not sys_arg:
                     act = get_custom_system_prompt()
-                    print(f"\n[Aktualny System Prompt]:\n{act if act else '(brak)'}\n")
+                    print(f"\n[Current System Prompt]:\n{act if act else '(none)'}\n")
                 elif sys_arg.lower() == "clear":
                     set_custom_system_prompt("")
-                    print("[Wyczyszczono System Prompt]")
+                    print("[System Prompt cleared]")
                 else:
                     set_custom_system_prompt(sys_arg)
-                    print(f"[Zapisano System Prompt]:\n{sys_arg}")
+                    print(f"[System Prompt saved]:\n{sys_arg}")
                 continue
 
             else:
+                _any_busy = mgr.status[1]["busy"] or mgr.status[2]["busy"]
+                if _any_busy:
+                    _qto = []
+                    for _aid in (1, 2):
+                        if mgr.status[_aid]["busy"]:
+                            mgr.queue_user_message(_aid, raw_input)
+                            _qto.append(_aid)
+                    if _qto:
+                        print(f"[Injected message to running agent(s) {_qto} - delivered at next step]")
+                        continue
                 task_text = raw_input
 
             if mgr.team_mode:

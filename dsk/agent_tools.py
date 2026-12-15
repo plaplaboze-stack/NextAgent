@@ -1,11 +1,11 @@
-# -*- coding: utf-8 -*-
-"""Narzedzia agenta inspirowane Antigravity CLI / Claude Code.
+﻿# -*- coding: utf-8 -*-
+"""Agent tools inspired by Antigravity CLI / Claude Code.
 
-- grep_files: szybkie szukanie wzorca w plikach (regex, filtry rozszerzen)
+- grep_files: fast pattern search in files (regex, extension filters)
 - git_*: status/diff/commit/log
-- checkpoint_*: tworzenie i przywracanie checkpointow (undo)
-- todo_*: lista zadan (plan)
-- web_fetch: pobieranie URL i ekstrakcja tekstu
+- checkpoint_*: create and restore checkpoints (undo)
+- todo_*: task list (plan)
+- web_fetch: fetch URL and extract text
 """
 import fnmatch
 import json
@@ -26,17 +26,17 @@ _SKIP_DIRS = {"__pycache__", ".git", "node_modules", "venv", "venv312", ".venv",
 def grep_files(pattern: str, work_dir: str, max_results: int = 60,
                extensions: str = "", ignore_case: bool = False,
                literal: bool = False) -> str:
-    """Szuka pattern w plikach tekstowych pod work_dir.
+    """Search pattern in text files under work_dir.
 
-    extensions: np. ".py,.txt" (opcjonalnie)
+    extensions: e.g. ".py,.txt" (optional)
     """
     if not pattern:
-        return "Blad: pusty wzorzec."
+        return "Error: empty pattern."
     flags = re.IGNORECASE if ignore_case else 0
     try:
         rx = re.compile(re.escape(pattern) if literal else pattern, flags)
     except re.error as e:
-        return f"Blad regex: {e}"
+        return f"Regex error: {e}"
 
     exts = []
     if extensions:
@@ -66,16 +66,16 @@ def grep_files(pattern: str, work_dir: str, max_results: int = 60,
                                 hits.append(f"{rel}:{ln}: {line.rstrip()[:200]}")
                                 if len(hits) >= max_results:
                                     return (
-                                        f"--- GREP '{pattern}' ({len(hits)}+ wynikow, przerwano) ---\n"
+                                        f"--- GREP '{pattern}' ({len(hits)}+ results, truncated) ---\n"
                                         + "\n".join(hits)
                                     )
                 except Exception:
                     continue
     except Exception as e:
-        return f"Blad grep: {e}"
+        return f"Grep error: {e}"
     if not hits:
-        return f"--- GREP '{pattern}' -> 0 wynikow (przeskanowano {files_scanned} plikow) ---"
-    return f"--- GREP '{pattern}' ({len(hits)} wynikow) ---\n" + "\n".join(hits)
+        return f"--- GREP '{pattern}' -> 0 results (scanned {files_scanned} files) ---"
+    return f"--- GREP '{pattern}' ({len(hits)} results) ---\n" + "\n".join(hits)
 
 
 # ---------------------------------------------------------------------------
@@ -87,7 +87,7 @@ def _git(args, cwd, timeout=20):
                            timeout=timeout, encoding="utf-8", errors="replace")
         return r.returncode, (r.stdout or "").strip(), (r.stderr or "").strip()
     except FileNotFoundError:
-        return -1, "", "git nie jest zainstalowany"
+        return -1, "", "git is not installed"
     except subprocess.TimeoutExpired:
         return -1, "", "git timeout"
     except Exception as e:
@@ -96,16 +96,16 @@ def _git(args, cwd, timeout=20):
 def git_status(work_dir: str) -> str:
     rc, out, err = _git(["status", "--short", "--branch"], work_dir)
     if rc != 0:
-        return f"Git status blad: {err or out}"
+        return f"Git status error: {err or out}"
     return "--- GIT STATUS ---\n" + (out or "(clean)")
 
 def git_diff(work_dir: str, staged: bool = False, max_chars: int = 3000) -> str:
     args = ["diff"] + (["--cached"] if staged else [])
     rc, out, err = _git(args, work_dir)
     if rc != 0:
-        return f"Git diff blad: {err or out}"
+        return f"Git diff error: {err or out}"
     if not out:
-        return "--- GIT DIFF ---\n(brak zmian)"
+        return "--- GIT DIFF ---\n(no changes)"
     if len(out) > max_chars:
         out = out[:max_chars] + "\n[... ucieto ...]"
     return "--- GIT DIFF ---\n" + out
@@ -113,19 +113,19 @@ def git_diff(work_dir: str, staged: bool = False, max_chars: int = 3000) -> str:
 def git_log(work_dir: str, n: int = 10) -> str:
     rc, out, err = _git(["log", f"-{max(1, min(n, 50))}", "--oneline"], work_dir)
     if rc != 0:
-        return f"Git log blad: {err or out}"
-    return "--- GIT LOG ---\n" + (out or "(brak historii)")
+        return f"Git log error: {err or out}"
+    return "--- GIT LOG ---\n" + (out or "(no history)")
 
 def git_commit(work_dir: str, message: str, add_all: bool = True) -> str:
     if not message or not message.strip():
-        return "Blad: podaj opis commita."
+        return "Error: provide a commit message."
     if add_all:
         rc, _, err = _git(["add", "-A"], work_dir)
         if rc != 0:
-            return f"Git add blad: {err}"
+            return f"Git add error: {err}"
     rc, out, err = _git(["commit", "-m", message.strip()], work_dir, timeout=30)
     if rc != 0:
-        return f"Git commit blad: {err or out}"
+        return f"Git commit error: {err or out}"
     return f"--- GIT COMMIT OK ---\n{out[:500]}"
 
 
@@ -156,7 +156,7 @@ def _save_cp_index(work_dir: str, idx: list):
         json.dump(idx, f, indent=2, ensure_ascii=False)
 
 def checkpoint_create(work_dir: str, label: str = "") -> str:
-    """Tworzy snapshot wszystkich plikow tekstowych (poza ciezkimi katalogami)."""
+    """Creates a snapshot of all text files (excluding heavy directories)."""
     root = _cp_root(work_dir)
     os.makedirs(root, exist_ok=True)
     cp_id = f"cp_{int(time.time() * 1000)}"
@@ -188,23 +188,23 @@ def checkpoint_create(work_dir: str, label: str = "") -> str:
             shutil.rmtree(os.path.join(root, o["id"]), ignore_errors=True)
         idx = idx[-20:]
     _save_cp_index(work_dir, idx)
-    return f"Checkpoint '{cp_id}' utworzony ({copied} plikow). Label: {label or '(brak)'}"
+    return f"Checkpoint '{cp_id}' created ({copied} files). Label: {label or '(none)'}"
 
 def checkpoint_list(work_dir: str) -> str:
     idx = _load_cp_index(work_dir)
     if not idx:
-        return "Brak checkpointow."
+        return "No checkpoints."
     lines = []
     for c in reversed(idx):
         ts = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(c.get("ts", 0)))
-        lines.append(f"  {c['id']}  {ts}  ({c.get('files', 0)} plikow)  {c.get('label', '')}")
-    return "--- CHECKPOINTY ---\n" + "\n".join(lines)
+        lines.append(f"  {c['id']}  {ts}  ({c.get('files', 0)} files)  {c.get('label', '')}")
+    return "--- CHECKPOINTS ---\n" + "\n".join(lines)
 
 def checkpoint_restore(work_dir: str, cp_id: str = "") -> str:
     root = _cp_root(work_dir)
     idx = _load_cp_index(work_dir)
     if not idx:
-        return "Brak checkpointow do przywrocenia."
+        return "No checkpoints to restore."
     target = None
     if cp_id:
         for c in idx:
@@ -212,14 +212,14 @@ def checkpoint_restore(work_dir: str, cp_id: str = "") -> str:
                 target = c
                 break
         if not target:
-            return f"Nie znaleziono checkpointu '{cp_id}'."
+            return f"Checkpoint not found '{cp_id}'."
     else:
         target = idx[-1]
     cp_dir = os.path.join(root, target["id"])
     if not os.path.isdir(cp_dir):
-        return f"Katalog checkpointu zaginiony: {cp_id}"
+        return f"Checkpoint directory missing: {cp_id}"
     restored = 0
-    # usun pliki zmienione po checkpoint
+    # remove files changed after the checkpoint
     for r, dirs, files in os.walk(work_dir):
         dirs[:] = [d for d in dirs if d not in _SKIP_DIRS and d != CHECKPOINT_DIR_NAME]
         for fn in files:
@@ -243,7 +243,7 @@ def checkpoint_restore(work_dir: str, cp_id: str = "") -> str:
                 restored += 1
             except Exception:
                 continue
-    return f"Przywrocono checkpoint '{target['id']}' ({restored} plikow)."
+    return f"Restored checkpoint '{target['id']}' ({restored} files)."
 
 
 # ---------------------------------------------------------------------------
@@ -264,19 +264,19 @@ def todo_set(work_dir: str, items: list) -> str:
             norm.append({"text": str(it), "done": False})
     with open(_todo_path(work_dir), "w", encoding="utf-8") as f:
         json.dump(norm, f, indent=2, ensure_ascii=False)
-    return f"TODO zapisane ({len(norm)} pozycji)."
+    return f"TODO saved ({len(norm)} items)."
 
 def todo_get(work_dir: str) -> str:
     p = _todo_path(work_dir)
     if not os.path.exists(p):
-        return "Brak TODO."
+        return "No TODO."
     try:
         with open(p, "r", encoding="utf-8") as f:
             items = json.load(f)
     except Exception:
-        return "TODO uszkodzone."
+        return "TODO corrupted."
     if not items:
-        return "Brak TODO."
+        return "No TODO."
     lines = []
     for i, it in enumerate(items, 1):
         mark = "[x]" if it.get("done") else "[ ]"
@@ -286,14 +286,14 @@ def todo_get(work_dir: str) -> str:
 def todo_update(work_dir: str, index: int, done: bool = True) -> str:
     p = _todo_path(work_dir)
     if not os.path.exists(p):
-        return "Brak TODO."
+        return "No TODO."
     try:
         with open(p, "r", encoding="utf-8") as f:
             items = json.load(f)
     except Exception:
-        return "TODO uszkodzone."
+        return "TODO corrupted."
     if index < 1 or index > len(items):
-        return f"Zly numer pozycji (1..{len(items)})."
+        return f"Bad item number (1..{len(items)})."
     items[index - 1]["done"] = done
     with open(p, "w", encoding="utf-8") as f:
         json.dump(items, f, indent=2, ensure_ascii=False)
@@ -305,7 +305,7 @@ def todo_update(work_dir: str, index: int, done: bool = True) -> str:
 # ---------------------------------------------------------------------------
 def web_fetch(url: str, max_chars: int = 3000) -> str:
     if not url or not re.match(r"^https?://", url):
-        return "Blad: podaj pelny URL (http/https)."
+        return "Error: provide full URL (http/https)."
 
     txt = None
     ctype = ""
@@ -337,7 +337,7 @@ def web_fetch(url: str, max_chars: int = 3000) -> str:
             txt = raw.decode("utf-8", errors="ignore")
         except Exception as e:
             err_detail = err_detail + " | " + str(e)
-            return f"Web fetch blad: {err_detail}"
+            return f"Web fetch error: {err_detail}"
 
     if "html" in ctype.lower() or "<html" in txt[:200].lower():
         txt = re.sub(r"<script[\s\S]*?</script>", " ", txt, flags=re.I)

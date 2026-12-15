@@ -1,4 +1,4 @@
-import asyncio
+﻿import asyncio
 import json
 import os
 from concurrent.futures import ThreadPoolExecutor
@@ -9,7 +9,7 @@ from gemini_webapi.constants import Model
 class GeminiBot:
     def __init__(self, cookie_path="gemini_cookies.json"):
         if not os.path.exists(cookie_path):
-            raise FileNotFoundError(f"Brak pliku {cookie_path}")
+            raise FileNotFoundError(f"Missing file {cookie_path}")
         with open(cookie_path, "r", encoding="utf-8") as f:
             cfg = json.load(f)
 
@@ -94,10 +94,10 @@ class GeminiBot:
             response = await self.chat.send_message(final_prompt, files=files or None)
             thoughts = getattr(response, "thoughts", None)
             if thoughts and self.show_thoughts:
-                print(f"\033[90m[myślenie Gemini]\n{thoughts}\033[0m\n")
+                print(f"\033[90m[Gemini thinking]\n{thoughts}\033[0m\n")
             return response.text or ""
 
-        print(f"[Gemini ({self.model}) myśli...]")
+        print(f"[Gemini ({self.model}) thinking...]")
         text = self._run_async(_worker())
         print(text)
         return text

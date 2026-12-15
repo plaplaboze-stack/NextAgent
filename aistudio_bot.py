@@ -1,4 +1,4 @@
-import base64
+﻿import base64
 import json
 import mimetypes
 import os
@@ -131,7 +131,7 @@ _JS_COUNT_MEDIA_PREVIEWS = """
     const sels = [
         'img', 'ms-media-chip', 'ms-image-chip', '.media-chip',
         '.file-chip', '.attachment-preview', 'mat-chip',
-        'button[aria-label*="Remove"]', 'button[aria-label*="Usuń"]'
+        'button[aria-label*="Remove"]'
     ];
     let total = 0;
     for (const s of sels) {
@@ -206,7 +206,7 @@ class AIStudioBot:
 
         with LOGIN_LOCK:
             self.pw = sync_playwright().start()
-            print(f"[AI Studio | {self.agent_label}] Uruchamianie okna Chrome...")
+            print(f"[AI Studio | {self.agent_label}] Launching Chrome window...")
             launch_args = ["--disable-blink-features=AutomationControlled"]
             if self.window_pos:
                 launch_args.append(f"--window-position={self.window_pos[0]},{self.window_pos[1]}")
@@ -225,7 +225,7 @@ class AIStudioBot:
                 )
             self.page = self.context.new_page()
 
-            print(f"[AI Studio | {self.agent_label}] Ładowanie Google AI Studio...")
+            print(f"[AI Studio | {self.agent_label}] Loading Google AI Studio...")
             self.page.goto(AI_STUDIO_NEW_CHAT, wait_until="domcontentloaded", timeout=60000)
 
             box = self._wait_for_textarea_box(timeout_sec=8.0)
@@ -233,20 +233,20 @@ class AIStudioBot:
 
             if not logged_in:
                 print("\n" + "=" * 65)
-                print(f"  LOGOWANIE DO GOOGLE AI STUDIO ({self.agent_label})")
-                print("  1. Zaloguj się na konto Google w otwartym oknie Chrome.")
-                print("  2. Po wejściu do AI Studio wybierz model Hydrogen po prawej.")
-                print("  3. Wróć tutaj i naciśnij ENTER.")
+                print(f"  LOGGING INTO GOOGLE AI STUDIO ({self.agent_label})")
+                print("  1. Log in to your Google account in the open Chrome window.")
+                print("  2. After entering AI Studio select the Hydrogen model on the right.")
+                print("  3. Come back here and press ENTER.")
                 print("=" * 65)
-                input("Naciśnij ENTER po zalogowaniu... > ")
+                input("Press ENTER after logging in... > ")
                 try:
                     with STORAGE_LOCK:
                         self.context.storage_state(path=STORAGE_FILE)
-                    print(f"[AI Studio | {self.agent_label}] Zapisano sesję logowania do aistudio_storage.json!")
+                    print(f"[AI Studio | {self.agent_label}] Login session saved to aistudio_storage.json!")
                 except Exception as e:
-                    print(f"[AI Studio | {self.agent_label}] Uwaga przy zapisie sesji: {e}")
+                    print(f"[AI Studio | {self.agent_label}] Warning saving session: {e}")
             else:
-                print(f"[AI Studio | {self.agent_label}] Załadowano zapisaną sesję! Upewnij się w tym oknie Chrome, że wybrano Hydrogen.")
+                print(f"[AI Studio | {self.agent_label}] Loaded saved session! Make sure Hydrogen is selected in this Chrome window.")
 
             self.initialized = True
             self._first_chat_ready = True
@@ -255,7 +255,7 @@ class AIStudioBot:
         def _worker():
             self._ensure_browser_worker()
             if not self._first_chat_ready:
-                print(f"[AI Studio | {self.agent_label}] Otwieram nowy czat...")
+                print(f"[AI Studio | {self.agent_label}] Opening new chat...")
                 self.page.goto(AI_STUDIO_NEW_CHAT, wait_until="domcontentloaded", timeout=60000)
                 self._wait_for_textarea_box(timeout_sec=25.0)
             self._first_chat_ready = False
@@ -285,7 +285,7 @@ class AIStudioBot:
         mime = mimetypes.guess_type(fname)[0] or "image/png"
         before_cnt = self._count_previews()
 
-        # Metoda 1: Wklejenie obrazu przez syntetyczny schowek (ClipboardEvent paste)
+        # Method 1: Paste image via synthetic clipboard (ClipboardEvent paste)
         try:
             box = self._wait_for_textarea_box(timeout_sec=10.0)
             if box:
@@ -295,12 +295,12 @@ class AIStudioBot:
                 b64 = base64.b64encode(f.read()).decode("ascii")
             pasted = self.page.evaluate(_JS_PASTE_IMAGE, [b64, fname, mime])
             if pasted and self._wait_for_preview_increase(before_cnt, timeout_sec=3.0):
-                print(f"[AI Studio | {self.agent_label}] Załączono obraz przez paste: {fname}")
+                print(f"[AI Studio | {self.agent_label}] Image attached via paste: {fname}")
                 return True
         except Exception as e:
-            print(f"[AI Studio | {self.agent_label}] Próba paste nie weszła ({e}), próbuję input[type=file]...")
+            print(f"[AI Studio | {self.agent_label}] Paste attempt failed ({e}), trying input[type=file]...")
 
-        # Metoda 2: Bezpośrednie input[type="file"] w DOM
+        # Method 2: Direct input[type="file"] in DOM
         try:
             inputs = self.page.locator('input[type="file"]')
             cnt = inputs.count()
@@ -308,14 +308,14 @@ class AIStudioBot:
                 try:
                     inputs.nth(idx).set_input_files(file_path)
                     if self._wait_for_preview_increase(before_cnt, timeout_sec=3.5):
-                        print(f"[AI Studio | {self.agent_label}] Załączono obraz przez input[file]: {fname}")
+                        print(f"[AI Studio | {self.agent_label}] Image attached via input[file]: {fname}")
                         return True
                 except Exception:
                     continue
         except Exception:
             pass
 
-        # Metoda 3: Kliknięcie przycisku '+' (Insert) -> Upload File przez expect_file_chooser
+        # Method 3: Click the '+' (Insert) button -> Upload File via expect_file_chooser
         try:
             add_btn = self.page.locator(
                 'button[aria-label*="Insert"], button[aria-label*="Add"], button[aria-label*="Dodaj"], '
@@ -329,24 +329,24 @@ class AIStudioBot:
                     try:
                         inputs.last.set_input_files(file_path)
                         if self._wait_for_preview_increase(before_cnt, timeout_sec=3.5):
-                            print(f"[AI Studio | {self.agent_label}] Załączono obraz po kliknięciu '+': {fname}")
+                            print(f"[AI Studio | {self.agent_label}] Image attached after clicking '+': {fname}")
                             return True
                     except Exception:
                         pass
 
                 upload_item = self.page.locator(
                     '[role="menuitem"]:has-text("Upload"), button:has-text("Upload"), '
-                    '[role="menuitem"]:has-text("Prześlij"), button:has-text("Prześlij")'
+                    ''
                 ).first
                 if upload_item.is_visible(timeout=2000):
                     with self.page.expect_file_chooser(timeout=5000) as fc_info:
                         upload_item.click()
                     fc_info.value.set_files(file_path)
                     if self._wait_for_preview_increase(before_cnt, timeout_sec=4.0):
-                        print(f"[AI Studio | {self.agent_label}] Załączono obraz przez FileChooser: {fname}")
+                        print(f"[AI Studio | {self.agent_label}] Image attached via FileChooser: {fname}")
                         return True
         except Exception as e:
-            print(f"[AI Studio | {self.agent_label}] Nie udało się załączyć {fname}: {e}")
+            print(f"[AI Studio | {self.agent_label}] Failed to attach {fname}: {e}")
         finally:
             try:
                 if self.page.locator('[role="menu"]').count() > 0:
@@ -369,7 +369,7 @@ class AIStudioBot:
     def _inject_prompt(self, prompt_text: str):
         box = self._wait_for_textarea_box(timeout_sec=25.0)
         if not box:
-            raise RuntimeError(f"[{self.agent_label}] Nie znaleziono aktywnego pola tekstowego w oknie AI Studio.")
+            raise RuntimeError(f"[{self.agent_label}] No active text field found in the AI Studio window.")
 
         try:
             self.page.mouse.click(box["x"], box["y"])
@@ -382,7 +382,7 @@ class AIStudioBot:
             time.sleep(0.5)
             ok = self.page.evaluate(_JS_SET_ACTIVE_TEXTAREA, prompt_text)
             if not ok:
-                raise RuntimeError(f"[{self.agent_label}] Nie udało się wpisać promptu do textarea w AI Studio.")
+                raise RuntimeError(f"[{self.agent_label}] Failed to type prompt into textarea in AI Studio.")
 
         time.sleep(0.15)
         try:
@@ -417,13 +417,13 @@ class AIStudioBot:
             self._first_chat_ready = False
 
             if files:
-                print(f"[AI Studio | {self.agent_label}] Przesyłam {len(files)} obraz(y) do analizy wzrokowej...")
+                print(f"[AI Studio | {self.agent_label}] Sending {len(files)} image(s) for visual analysis...")
                 self._attach_files(files)
 
             self._inject_prompt(prompt_text)
             time.sleep(0.25)
 
-            print(f"[AI Studio | {self.agent_label} (Hydrogen) generuje odpowiedź...]")
+            print(f"[AI Studio | {self.agent_label} (Hydrogen) generating response...]")
 
             raw_body = ""
             try:
@@ -450,7 +450,7 @@ class AIStudioBot:
 
                 resp = resp_info.value
                 if resp.status != 200:
-                    print(f"[AI Studio | {self.agent_label}] Serwer zwrócił HTTP {resp.status}: {resp.text()[:300]}")
+                    print(f"[AI Studio | {self.agent_label}] Server returned HTTP {resp.status}: {resp.text()[:300]}")
                 else:
                     raw_body = resp.text()
                     try:
@@ -459,14 +459,14 @@ class AIStudioBot:
                     except Exception:
                         pass
             except Exception as e:
-                print(f"[AI Studio | {self.agent_label}] Błąd przechwycenia odpowiedzi sieciowej: {e}")
+                print(f"[AI Studio | {self.agent_label}] Network response capture error: {e}")
 
             thoughts, answer = ("", "")
             if raw_body:
                 thoughts, answer = _extract_from_makersuite_json(raw_body)
 
             if thoughts and self.show_thoughts:
-                print(f"\033[90m[myślenie Hydrogen ({self.agent_label})]\n{thoughts}\033[0m\n")
+                print(f"\033[90m[Hydrogen thinking ({self.agent_label})]\n{thoughts}\033[0m\n")
 
             if not answer:
                 time.sleep(0.8)
