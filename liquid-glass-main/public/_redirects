@@ -1,0 +1,62 @@
+# The component URLs dropped their glass- prefix in 1.3.9.
+/docs/glass-button /docs/button 301
+/docs/glass-button.md /docs/button.md 301
+/tr/docs/glass-button /tr/docs/button 301
+/tr/docs/glass-button.md /tr/docs/button.md 301
+/r/glass-button.json /r/button.json 301
+/docs/glass-action-button /docs/action-button 301
+/docs/glass-action-button.md /docs/action-button.md 301
+/tr/docs/glass-action-button /tr/docs/action-button 301
+/tr/docs/glass-action-button.md /tr/docs/action-button.md 301
+/r/glass-action-button.json /r/action-button.json 301
+/docs/glass-tabs /docs/tabs 301
+/docs/glass-tabs.md /docs/tabs.md 301
+/tr/docs/glass-tabs /tr/docs/tabs 301
+/tr/docs/glass-tabs.md /tr/docs/tabs.md 301
+/r/glass-tabs.json /r/tabs.json 301
+/docs/glass-badge /docs/badge 301
+/docs/glass-badge.md /docs/badge.md 301
+/tr/docs/glass-badge /tr/docs/badge 301
+/tr/docs/glass-badge.md /tr/docs/badge.md 301
+/r/glass-badge.json /r/badge.json 301
+/docs/glass-slide-to-confirm /docs/slide-to-confirm 301
+/docs/glass-slide-to-confirm.md /docs/slide-to-confirm.md 301
+/tr/docs/glass-slide-to-confirm /tr/docs/slide-to-confirm 301
+/tr/docs/glass-slide-to-confirm.md /tr/docs/slide-to-confirm.md 301
+/r/glass-slide-to-confirm.json /r/slide-to-confirm.json 301
+/docs/glass-card /docs/card 301
+/docs/glass-card.md /docs/card.md 301
+/tr/docs/glass-card /tr/docs/card 301
+/tr/docs/glass-card.md /tr/docs/card.md 301
+/r/glass-card.json /r/card.json 301
+/docs/glass-slider /docs/slider 301
+/docs/glass-slider.md /docs/slider.md 301
+/tr/docs/glass-slider /tr/docs/slider 301
+/tr/docs/glass-slider.md /tr/docs/slider.md 301
+/r/glass-slider.json /r/slider.json 301
+/docs/glass-switch /docs/switch 301
+/docs/glass-switch.md /docs/switch.md 301
+/tr/docs/glass-switch /tr/docs/switch 301
+/tr/docs/glass-switch.md /tr/docs/switch.md 301
+/r/glass-switch.json /r/switch.json 301
+/docs/glass-checkbox /docs/checkbox 301
+/docs/glass-checkbox.md /docs/checkbox.md 301
+/tr/docs/glass-checkbox /tr/docs/checkbox 301
+/tr/docs/glass-checkbox.md /tr/docs/checkbox.md 301
+/r/glass-checkbox.json /r/checkbox.json 301
+# The brand page was removed in 2.0.5.
+/brand / 301
+/tr/brand /tr 301
+# The introduction lives at /docs itself; its Markdown is /docs/introduction.md.
+/docs/introduction /docs 301
+/tr/docs/introduction /tr/docs 301
+
+# Calendar was up for an hour and taken off: Cloudflare goes on serving a removed page from its cache.
+# (The last two lead to nothing on purpose: a 404.)
+/docs/calendar /docs 302
+/docs/calendar/ /docs 302
+/tr/docs/calendar /tr/docs 302
+/tr/docs/calendar/ /tr/docs 302
+/docs/calendar.md /docs/removed.md 302
+/tr/docs/calendar.md /tr/docs/removed.md 302
+/r/calendar.json /r/removed.json 302

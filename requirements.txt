@@ -8,3 +8,6 @@ python-pptx
 mss
 pillow
 certifi
+fastapi
+uvicorn
+python-multipart

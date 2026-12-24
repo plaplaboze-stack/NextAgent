@@ -1,0 +1,16 @@
+{
+    "accounts": [
+        {
+            "id": "acc1",
+            "label": "Konto 1",
+            "cookies": "dsk/cookies.json",
+            "profile": "dsk/deepseek_profile"
+        },
+        {
+            "id": "acc2",
+            "label": "Konto 2",
+            "cookies": "dsk/cookies_acc2.json",
+            "profile": "dsk/deepseek_profile_acc2"
+        }
+    ]
+}

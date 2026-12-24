@@ -28,38 +28,43 @@ _JS_GET_TOKEN = """
 """
 
 
-def load_token_from_cookies():
-    """Reads the 'token' field from dsk/cookies.json. Returns '' if missing."""
+def _cookies_path(cookies_file=None) -> Path:
+    return Path(cookies_file) if cookies_file else COOKIES_FILE
+
+
+def load_token_from_cookies(cookies_file=None):
+    """Reads the 'token' field from cookies file (default dsk/cookies.json). Returns '' if missing."""
     try:
-        with open(COOKIES_FILE, encoding="utf-8") as f:
+        with open(_cookies_path(cookies_file), encoding="utf-8") as f:
             data = json.load(f)
         return (data.get("token") or "").strip()
     except Exception:
         return ""
 
 
-def save_token_to_cookies(token: str) -> bool:
-    """Saves 'token' to dsk/cookies.json keeping cookies and user_agent."""
+def save_token_to_cookies(token: str, cookies_file=None) -> bool:
+    """Saves 'token' to the cookies file keeping cookies and user_agent."""
     token = (token or "").strip()
     if not token:
         return False
+    cpath = _cookies_path(cookies_file)
     data = {}
     try:
-        with open(COOKIES_FILE, encoding="utf-8") as f:
+        with open(cpath, encoding="utf-8") as f:
             data = json.load(f)
     except Exception:
         data = {"cookies": {}, "user_agent": ""}
     data["token"] = token
     try:
-        COOKIES_FILE.parent.mkdir(parents=True, exist_ok=True)
-        with open(COOKIES_FILE, "w", encoding="utf-8") as f:
+        cpath.parent.mkdir(parents=True, exist_ok=True)
+        with open(cpath, "w", encoding="utf-8") as f:
             json.dump(data, f, indent=4, ensure_ascii=False)
         return True
     except Exception:
         return False
 
 
-def refresh_token_via_browser(interactive: bool = True, login_timeout: int = 300, headless: bool = False) -> str:
+def refresh_token_via_browser(interactive: bool = True, login_timeout: int = 300, headless: bool = False, cookies_file=None, profile_dir=None) -> str:
     """Opens chat.deepseek.com with a persistent Chrome profile, reads localStorage.userToken, saves to cookies.json.
 
     - When login still works (profile has valid cookies), token is fetched immediately.
@@ -73,7 +78,9 @@ def refresh_token_via_browser(interactive: bool = True, login_timeout: int = 300
         print("[Token] Missing playwright - install: pip install playwright")
         return ""
 
-    os.makedirs(PROFILE_DIR, exist_ok=True)
+    cpath = _cookies_path(cookies_file)
+    pdir = Path(profile_dir) if profile_dir else PROFILE_DIR
+    os.makedirs(pdir, exist_ok=True)
     token = ""
 
     with sync_playwright() as p:
@@ -83,7 +90,7 @@ def refresh_token_via_browser(interactive: bool = True, login_timeout: int = 300
         for channel in ("chrome", None):
             try:
                 kw = dict(
-                    user_data_dir=str(PROFILE_DIR),
+                    user_data_dir=str(pdir),
                     headless=headless if channel else False,
                     args=launch_args,
                     viewport={"width": 1240, "height": 820},
@@ -134,10 +141,10 @@ def refresh_token_via_browser(interactive: bool = True, login_timeout: int = 300
                 pass
 
     if token:
-        if save_token_to_cookies(token):
-            print(f"[Token] Refreshed and saved (length: {len(token)}).")
+        if save_token_to_cookies(token, cookies_file=cpath):
+            print(f"[Token] Refreshed and saved to {cpath} (length: {len(token)}).")
         else:
-            print("[Token] Refreshed, but failed to save to cookies.json!")
+            print(f"[Token] Refreshed, but failed to save to {cpath}!")
         return token
     print("[Token] Failed to fetch token (no login / timeout).")
     return ""

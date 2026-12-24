@@ -12,12 +12,23 @@ Antigravity CLI / Claude Code.
 
 ### Multi-agent
 - **Team mode** (`/team on`, `/dual <task>`) — Agent 1 (Leader) and Agent 2 (Partner) work in parallel
+- **Two DeepSeek accounts at once** — Agent 1 and Agent 2 each have their own token, cookies and
+  Chrome profile (`dsk/accounts.json`: `acc1` + `acc2`). Run both agents on two different DeepSeek
+  accounts in one shared workspace (`/accounts`, `/a1_account <id>`, `/a2_account <id>`, `/token`, `/token2`).
 - Shared board (`TeamBoard`): claims (`[[CLAIM]]`), messages (`[[MSG]]`), partner inbox
 - Shared or separate workspace (`/ws shared|split`)
 - Exchange of results and fixes between agents (Agent 2 cannot finish without a `[[MSG]]` report)
 - **Live message injection** — you can send a message to a running agent at any time:
   just type plain text (or `/msg <text>`, or `/a1`/`/a2` while busy). The agent receives
   `[USER MESSAGE - injected while you were working]` at its next step — no need to wait for `[[DONE]]`.
+- **All modes run in background** — solo, team (`/team`, `/dual`) and `/a1`/`/a2` never block the
+  console, so you can type at any moment (even while the agent is thinking or running commands).
+  The program waits until you press Enter, then delivers your message together with the command
+  results in the next prompt.
+- **Only `[[DONE]]` finishes the run** — an empty response, a network error, a reply with no tool tags
+  or a malformed/unclosed tool block never silently ends the loop. The agent always gets a prompt
+  back (error / "no tool used" / "malformed block" + your injected message) and keeps going until
+  `[[DONE]]` (with a retry cap on hard failures).
 
 ### AI engines (switchable at runtime)
 - **DeepSeek** (`/deepseek`) — via private API (WebAssembly PoW, SSE streaming, thinking, web search)
@@ -48,6 +59,9 @@ Antigravity CLI / Claude Code.
 
 ### DeepSeek token management
 - **Single source of truth**: `dsk/cookies.json` (field `token`) — no hardcoded token in code
+- **Multi-account**: `dsk/accounts.json` lists accounts; each account has its own `cookies` file
+  (e.g. `dsk/cookies_acc2.json`) and `profile` dir (e.g. `dsk/deepseek_profile_acc2`).
+  Agent 1 uses `acc1`, Agent 2 uses `acc2` by default — two separate DeepSeek accounts in one workspace.
 - **Auto-refresh** on `40003 INVALID_TOKEN` / HTTP 401:
   opens Chrome with a persistent profile (`dsk/deepseek_profile`), reads `localStorage.userToken`, saves and retries
 - **Auto-login**: when the session expired, the window stays open — after manual login the token is detected automatically
@@ -91,14 +105,36 @@ Options:
 
 ## Usage
 
+### Liquid Glass GUI (default)
 ```bash
 python run_agent.py
+# or double-click:
+start_gui.bat
+```
+First-time frontend build:
+```bash
+cd liquid-glass-main
+pnpm install
+pnpm build
+```
+Options:
+- `python run_agent.py --gui-only` — run GUI server without console loop
+- `python run_agent.py --port 8765 --no-open` — custom port without auto-opening browser
+- `python run_agent.py --cli` — classic CMD-only mode
+
+### Classic CMD mode
+```bash
+python run_agent.py --cli
 ```
 
 ### Console commands
 
 ```
 --- TWO-AGENT COLLABORATION ---
+/accounts               - list DeepSeek accounts (dsk/accounts.json)
+/a1_account <id|nr>     - assign DeepSeek account to Agent 1
+/a2_account <id|nr>     - assign DeepSeek account to Agent 2
+/token, /token2         - refresh DeepSeek token via browser (A1 / A2 account)
 /team on|off            - team mode
 /dual <task>            - both agents get the same task
 /dual <task1> || <task2> - separate tasks for A1 and A2
@@ -158,6 +194,8 @@ NextAgent/
 ├── dsk/
 │   ├── api.py             # DeepSeek API (PoW, SSE, chat)
 │   ├── pow.py             # proof-of-work solving (wasmtime)
+│   ├── accounts.py        # multi-account config (accounts.json)
+│   ├── accounts.json      # DeepSeek accounts (cookies + profile per account)
 │   ├── token_manager.py   # token management + auto-refresh via browser
 │   ├── agent_tools.py     # GREP/GIT/CHECKPOINT/TODO/WEB
 │   ├── bypass.py          # Cloudflare bypass (starts server)

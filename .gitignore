@@ -65,3 +65,9 @@ workspace_2/
 *.log
 nazwa.png
 live_shot_*.png
+
+# ==== MULTI-ACCOUNT / LOCAL SCRATCH ====
+dsk/cookies*.json
+dsk/deepseek_profile*/
+__pycache__ - kopia/
+bot/
