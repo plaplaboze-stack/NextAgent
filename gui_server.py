@@ -782,6 +782,40 @@ def create_app(mgr) -> FastAPI:
         except Exception as e:
             raise HTTPException(status_code=400, detail=str(e))
 
+    @app.post("/api/accounts/add")
+    def api_accounts_add(body: dict):
+        try:
+            label = (body.get("label") or "").strip()
+            aid = (body.get("id") or "").strip()
+            acc = mgr.add_account(label=label, account_id=aid)
+            _sync_push()
+            return {"ok": True, "account": acc, "state": build_state(mgr)}
+        except Exception as e:
+            raise HTTPException(status_code=400, detail=str(e))
+
+    @app.post("/api/accounts/remove")
+    def api_accounts_remove(body: dict):
+        try:
+            aid = (body.get("id") or "").strip()
+            ok = mgr.remove_account(aid)
+            if not ok:
+                raise HTTPException(status_code=400, detail="Cannot remove account")
+            _sync_push()
+            return {"ok": True, "state": build_state(mgr)}
+        except HTTPException:
+            raise
+        except Exception as e:
+            raise HTTPException(status_code=400, detail=str(e))
+
+    @app.post("/api/accounts/reload")
+    def api_accounts_reload(body: dict):
+        try:
+            mgr.reload_accounts()
+            _sync_push()
+            return {"ok": True, "state": build_state(mgr)}
+        except Exception as e:
+            raise HTTPException(status_code=400, detail=str(e))
+
     @app.post("/api/account")
     def api_account(body: dict):
         aid = int(body.get("agent_id") or 1)

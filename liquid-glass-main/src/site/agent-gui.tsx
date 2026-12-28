@@ -611,6 +611,32 @@ export function AgentGui() {
     }
   }
 
+  const addAccount = async () => {
+    try {
+      const res = await apiJson<{ state: AgentState; account: { id: string; label: string } }>('/api/accounts/add', {
+        method: 'POST',
+        body: JSON.stringify({}),
+      })
+      if (res.state) setState(res.state)
+      toast.success('Account ' + (res.account?.id || '') + ' added')
+    } catch (err) {
+      toast.error('Add account failed', { description: (err as Error).message })
+    }
+  }
+
+  const removeAccount = async (id: string) => {
+    try {
+      const res = await apiJson<{ state: AgentState }>('/api/accounts/remove', {
+        method: 'POST',
+        body: JSON.stringify({ id }),
+      })
+      if (res.state) setState(res.state)
+      toast.success('Account ' + id + ' removed')
+    } catch (err) {
+      toast.error('Remove failed', { description: (err as Error).message })
+    }
+  }
+
   const clearCache = async () => {
     try {
       const res = await apiJson<{ state: AgentState }>('/api/cache/clear', { method: 'POST' })
@@ -1193,6 +1219,14 @@ export function AgentGui() {
               <span>Accounts ({state.accounts.length})</span>
               <button
                 type="button"
+                onClick={addAccount}
+                aria-label="Add account"
+                className="text-brand hover:underline"
+              >
+                + Add
+              </button>
+              <button
+                type="button"
                 onClick={async () => {
                   try {
                     const res = await apiJson<{ state: AgentState }>('/api/autoswitch', { method: 'POST', body: JSON.stringify({ reset: true }) })
@@ -1238,6 +1272,14 @@ export function AgentGui() {
                     </div>
                     <GlassButton size="sm" className="!px-2" aria-label={`Use ${a.id} for Agent 1`} onClick={() => changeAccount(1, a.id)}>A1</GlassButton>
                     <GlassButton size="sm" className="!px-2" aria-label={`Use ${a.id} for Agent 2`} onClick={() => changeAccount(2, a.id)}>A2</GlassButton>
+                    <button
+                      type="button"
+                      aria-label={`Remove ${a.id}`}
+                      onClick={() => removeAccount(a.id)}
+                      className="px-1 text-rose-500 hover:text-rose-700"
+                    >
+                      ×
+                    </button>
                   </div>
                 )
               })}

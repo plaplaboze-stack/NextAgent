@@ -2367,6 +2367,64 @@ class AgentManager:
     def reset_account_rotation(self):
         self._exhausted_accounts.clear()
 
+
+    def reload_accounts(self):
+        """Reloads accounts from dsk/accounts.json and repairs agent indices."""
+        try:
+            self.accounts = _load_accounts()
+        except Exception:
+            return self.accounts
+        for aid in (1, 2):
+            idx = self.account_idx.get(aid, 0)
+            if idx >= len(self.accounts) or idx < 0:
+                self.account_idx[aid] = min(aid - 1, max(0, len(self.accounts) - 1))
+        for aid in (1, 2):
+            acc = self.get_account(aid)
+            b = self.bots.get("deepseek_%d" % aid)
+            if b is None or getattr(b, "account_id", None) != acc.get("id"):
+                try:
+                    _nb = DeepSeekBot(account=acc)
+                    _nb._agent_id = aid
+                    self.bots["deepseek_%d" % aid] = _nb
+                except Exception:
+                    pass
+        alive = {a.get("id") for a in self.accounts}
+        self._exhausted_accounts &= alive
+        return self.accounts
+
+    def add_account(self, label: str = "", account_id: str = "") -> dict:
+        """Creates a new account entry (id/label/cookies/profile) and persists it."""
+        aid = (account_id or "").strip() or _next_account_id(self.accounts)
+        existing = {a.get("id") for a in self.accounts}
+        base = aid
+        n = 1
+        while aid in existing:
+            n += 1
+            aid = "%s_%d" % (base, n)
+        acc = {
+            "id": aid,
+            "label": label or ("Konto %d" % (len(self.accounts) + 1)),
+            "cookies": os.path.abspath("dsk/cookies_%s.json" % aid),
+            "profile": os.path.abspath("dsk/deepseek_profile_%s" % aid),
+        }
+        _ensure_acc_cookies(acc)
+        self.accounts.append(acc)
+        _save_accounts(self.accounts)
+        return acc
+
+    def remove_account(self, account_id: str) -> bool:
+        """Removes an account by id (never removes the last one)."""
+        key = (account_id or "").strip()
+        if not key or len(self.accounts) <= 1:
+            return False
+        before = len(self.accounts)
+        self.accounts = [a for a in self.accounts if a.get("id") != key]
+        if len(self.accounts) == before:
+            return False
+        _save_accounts(self.accounts)
+        self.reload_accounts()
+        return True
+
     def _refresh_account_token(self, acc: dict, interactive: bool = False) -> str:
         """Refreshes token for one DeepSeek account. Returns new token or ''."""
         cookies_file = acc.get("cookies") or ""

@@ -120,3 +120,59 @@ def ensure_account_cookies_file(acc: dict) -> str:
         except Exception:
             pass
     return path
+
+
+def _rel(p: str) -> str:
+    """Converts an absolute path back to a project-root-relative path when possible."""
+    p = (p or "").strip()
+    if not p:
+        return ""
+    try:
+        root = PROJECT_ROOT.resolve()
+        ap = Path(p).resolve()
+        rel = ap.relative_to(root)
+        return rel.as_posix()
+    except Exception:
+        return p
+
+
+def save_accounts(accounts: list) -> bool:
+    """Persists accounts list to dsk/accounts.json (paths stored relative when possible)."""
+    try:
+        ACCOUNTS_FILE.parent.mkdir(parents=True, exist_ok=True)
+        clean = []
+        seen = set()
+        for i, a in enumerate(accounts or []):
+            if not isinstance(a, dict):
+                continue
+            aid = str(a.get("id") or ("acc%d" % (i + 1))).strip() or ("acc%d" % (i + 1))
+            base = aid
+            n = 1
+            while aid in seen:
+                n += 1
+                aid = "%s_%d" % (base, n)
+            seen.add(aid)
+            cookies = a.get("cookies") or ("dsk/cookies_%s.json" % aid)
+            profile = a.get("profile") or ("dsk/deepseek_profile_%s" % aid)
+            clean.append({
+                "id": aid,
+                "label": str(a.get("label") or aid),
+                "cookies": _rel(cookies),
+                "profile": _rel(profile),
+            })
+        with open(ACCOUNTS_FILE, "w", encoding="utf-8") as f:
+            json.dump({"accounts": clean}, f, indent=4, ensure_ascii=False)
+        return True
+    except Exception:
+        return False
+
+
+def next_account_id(accounts: list) -> str:
+    """Returns the next free id like acc3, acc4..."""
+    existing = {str(a.get("id") or "").lower() for a in (accounts or []) if isinstance(a, dict)}
+    n = 1
+    while True:
+        cand = "acc%d" % n
+        if cand.lower() not in existing:
+            return cand
+        n += 1
