@@ -88,6 +88,7 @@ interface AccountInfo {
   label: string
   cookies: string
   profile: string
+  exhausted?: boolean
 }
 
 interface BoardInfo {
@@ -922,7 +923,7 @@ export function AgentGui() {
                 size="sm"
                 value={info.account_id}
                 onValueChange={(v) => changeAccount(aid, v)}
-                options={state.accounts.map((a) => ({ value: a.id, label: a.id }))}
+                options={state.accounts.map((a) => ({ value: a.id, label: a.exhausted ? `${a.id} ⚠` : a.id }))}
               />
               <GlassButton size="sm" icon={<HugeiconsIcon icon={Key01Icon} />} onClick={() => refreshToken(aid)}>
                 Token
@@ -1130,7 +1131,46 @@ export function AgentGui() {
               />
             </div>
 
-            <div className="grid grid-cols-3 gap-2 pt-1 text-center">
+            
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-medium">Auto-Switch Account (limit)</span>
+              <GlassTabs
+                aria-label="Auto switch account on limit"
+                size="sm"
+                value={state.config.auto_switch_enabled ? 'on' : 'off'}
+                onValueChange={(v) => setAutoSwitch(v === 'on')}
+                options={[{ value: 'on', label: 'ON' }, { value: 'off', label: 'OFF' }]}
+              />
+            </div>
+
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-medium">Auto-Token Refresh</span>
+              <GlassTabs
+                aria-label="Auto token refresh"
+                size="sm"
+                value={state.config.auto_refresh_enabled ? 'on' : 'off'}
+                onValueChange={(v) => setAutoToken(v === 'on')}
+                options={[{ value: 'on', label: 'ON' }, { value: 'off', label: 'OFF' }]}
+              />
+            </div>
+
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-medium">Context checkpoint (steps)</span>
+              <GlassTabs
+                aria-label="Context checkpoint interval"
+                size="sm"
+                value={String(state.config.agent_context_interval ?? 10)}
+                onValueChange={(v) => setContextInterval(Number(v))}
+                options={[
+                  { value: '0', label: 'Off' },
+                  { value: '5', label: '5' },
+                  { value: '10', label: '10' },
+                  { value: '20', label: '20' },
+                ]}
+              />
+            </div>
+
+<div className="grid grid-cols-3 gap-2 pt-1 text-center">
               <div className="rounded-xl bg-muted/70 p-2">
                 <div className="font-mono text-sm font-semibold">{state.stats.reads}</div>
                 <div className="text-[10px] text-muted-foreground">Reads</div>
@@ -1145,6 +1185,62 @@ export function AgentGui() {
                 <div className="font-mono text-sm font-semibold">{state.stats.cmds}</div>
                 <div className="text-[10px] text-muted-foreground">RUN</div>
               </div>
+            </div>
+          </div>
+          {/* Accounts list */}
+          <div className="flex flex-col gap-2 rounded-2xl border border-border bg-surface/80 p-3.5">
+            <div className="flex items-center justify-between text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+              <span>Accounts ({state.accounts.length})</span>
+              <button
+                type="button"
+                onClick={async () => {
+                  try {
+                    const res = await apiJson<{ state: AgentState }>('/api/autoswitch', { method: 'POST', body: JSON.stringify({ reset: true }) })
+                    if (res.state) setState(res.state)
+                    toast.success('Exhausted accounts reset')
+                  } catch (err) {
+                    toast.error('Reset failed', { description: (err as Error).message })
+                  }
+                }}
+                className="text-brand hover:underline"
+              >
+                Reset
+              </button>
+            </div>
+            {state.accounts.length === 0 && (
+              <div className="rounded-xl border border-dashed border-border p-3 text-center text-xs text-muted-foreground">
+                No accounts in dsk/accounts.json
+              </div>
+            )}
+            <div className="flex flex-col gap-1.5">
+              {state.accounts.map((a) => {
+                const inA1 = state.agents['1'].account_id === a.id
+                const inA2 = state.agents['2'].account_id === a.id
+                return (
+                  <div
+                    key={a.id}
+                    className={`flex items-center gap-2 rounded-xl border px-2.5 py-1.5 text-xs ${a.exhausted ? 'border-rose-500/40 bg-rose-500/5' : 'border-border bg-background/60'}`}
+                  >
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-1.5">
+                        <span className="font-mono font-semibold">{a.id}</span>
+                        {a.exhausted && (
+                          <span className="rounded bg-rose-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-rose-600 dark:text-rose-300">LIMIT</span>
+                        )}
+                        {inA1 && (
+                          <span className="rounded bg-sky-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-sky-600 dark:text-sky-300">A1</span>
+                        )}
+                        {inA2 && (
+                          <span className="rounded bg-emerald-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-600 dark:text-emerald-300">A2</span>
+                        )}
+                      </div>
+                      <div className="truncate text-[11px] text-muted-foreground">{a.label}</div>
+                    </div>
+                    <GlassButton size="sm" className="!px-2" aria-label={`Use ${a.id} for Agent 1`} onClick={() => changeAccount(1, a.id)}>A1</GlassButton>
+                    <GlassButton size="sm" className="!px-2" aria-label={`Use ${a.id} for Agent 2`} onClick={() => changeAccount(2, a.id)}>A2</GlassButton>
+                  </div>
+                )
+              })}
             </div>
           </div>
         </aside>

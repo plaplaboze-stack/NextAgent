@@ -1,4 +1,4 @@
-﻿import argparse
+import argparse
 import collections
 import json
 import mimetypes
@@ -47,6 +47,8 @@ from dsk.token_manager import (
     load_token_from_cookies as _load_tok,
     save_token_to_cookies as _save_tok,
     refresh_token_via_browser as _refresh_tok,
+    check_token_valid as _check_tok,
+    refresh_token_silent as _refresh_tok_silent,
 )
 from dsk.accounts import (
     load_accounts as _load_accounts,
@@ -73,6 +75,13 @@ _DEFAULT_PROFILE_DIR = os.path.abspath("dsk/deepseek_profile")
 
 MIN_MSG_INTERVAL_SEC = 10.0  # 10s gap for DeepSeek/Gemini (Hydrogen has 0s!)
 IMAGE_EXTS = (".png", ".jpg", ".jpeg", ".webp")
+
+# --- Agent context persistence (compact, bot-written) ---
+# Every N steps the bot is asked to (re)write a compact context file in the workspace.
+# Used to preserve working state across account switches / restarts.
+AGENT_CONTEXT_INTERVAL = 10          # steps between checkpoints (0 = disabled)
+AGENT_CONTEXT_MAX_CHARS = 2000       # hard cap when reading context file
+AGENT_CONTEXT_FILENAME = ".agent_context_{aid}.md"
 
 # --- Configurable at runtime (/timeout, /autovision) ---
 RUN_TIMEOUT_SEC = 500
@@ -313,6 +322,43 @@ def set_custom_system_prompt(text: str):
         f.write(text.strip() + "\n")
 
 
+def _agent_ctx_path(work_dir: str, agent_id: int) -> str:
+    return os.path.join(work_dir, AGENT_CONTEXT_FILENAME.format(aid=agent_id))
+
+
+def _read_agent_ctx(work_dir: str, agent_id: int, max_chars: int = AGENT_CONTEXT_MAX_CHARS) -> str:
+    p = _agent_ctx_path(work_dir, agent_id)
+    if not os.path.exists(p):
+        return ""
+    try:
+        with open(p, "r", encoding="utf-8", errors="replace") as f:
+            txt = f.read()
+    except Exception:
+        return ""
+    txt = txt.strip()
+    if len(txt) > max_chars:
+        txt = txt[:max_chars] + "\n...[truncated]"
+    return txt
+
+
+def _context_checkpoint_instruction(agent_id: int) -> str:
+    fn = AGENT_CONTEXT_FILENAME.format(aid=agent_id)
+    return (
+        f"[SYSTEM - CONTEXT CHECKPOINT]\n"
+        f"Before continuing, (re)write the compact context file `{fn}` in the workspace "
+        f"(max ~1500 chars, plain markdown). It is what a future account/session will read "
+        f"to pick up where you left off.\n"
+        f"Include:\n"
+        f"- Task: what is the current goal (1-2 sentences)\n"
+        f"- Done: what is already finished (bullet list)\n"
+        f"- Files: paths of created/modified files (short)\n"
+        f"- Findings: key bugs, decisions, blockers\n"
+        f"- Next: next concrete steps\n\n"
+        f"Use exactly: [[FILE:{fn}]]\n(content)\n[[END_FILE]]\n"
+        f"Keep it SMALL - do not dump the whole chat. Then continue with your normal next step."
+    )
+
+
 def build_effective_prompt(
     task_text: str,
     include_base_sys: bool,
@@ -514,7 +560,9 @@ class DeepSeekStreamParser:
 
     def _emit(self, text, out):
         if text:
-            out.append(("think" if self.ftype.startswith("THINK") else "answer", text))
+            _ft = (self.ftype or "").upper()
+            _is_think = ("THINK" in _ft) or ("REASON" in _ft)
+            out.append(("think" if _is_think else "answer", text))
 
     def _add_fragments(self, fragments, out):
         for f in fragments:
@@ -563,6 +611,7 @@ class DeepSeekBot:
         self.thinking_enabled = True
         self.search_enabled = False
         self.show_thoughts = True
+        self.last_think = ""
         self.token = ""
         self.cookies = {}
         self.user_agent = USER_AGENT
@@ -604,6 +653,24 @@ class DeepSeekBot:
             _save_tok(self.token, cookies_file=self.cookies_file)
         except Exception:
             pass
+        # After a re-login the browser has fresh cookies + UA. Reload them from the
+        # cookies file so requests keep using the SAME session instead of stale
+        # cookies (stale cookies made DeepSeek treat it as a brand-new chat).
+        self.reload_cookies_from_file()
+
+    def reload_cookies_from_file(self):
+        try:
+            with open(self.cookies_file, "r", encoding="utf-8") as f:
+                cfg = json.load(f) or {}
+        except Exception:
+            return
+        ck = cfg.get("cookies") or {}
+        if ck:
+            self.cookies = ck
+        ua = cfg.get("user_agent") or ""
+        if ua:
+            self.user_agent = ua
+            self.headers["user-agent"] = ua
 
     def refresh_token_interactive(self, login_timeout: int = 300):
         new_tok = _refresh_tok(
@@ -612,6 +679,8 @@ class DeepSeekBot:
             headless=False,
             cookies_file=self.cookies_file,
             profile_dir=self.profile_dir,
+            force_relogin=bool(self.token),
+            ignore_token=self.token,
         )
         if new_tok:
             self.set_token(new_tok)
@@ -769,6 +838,8 @@ class DeepSeekBot:
         return None
 
     def ask(self, prompt_text: str, files=None, stream_print: bool = True, stop_event: threading.Event = None) -> str:
+        self.last_think = ""
+        self.last_limit_hit = False
         if not self.session_id:
             self.create_session()
 
@@ -810,6 +881,7 @@ class DeepSeekBot:
             )
 
             full_response = ""
+            full_think = ""
             in_think = False
             rate_limited = False
             invalid_token = False
@@ -856,6 +928,7 @@ class DeepSeekBot:
                     for kind, txt in parser.feed(msg_obj):
                         aid_tag = getattr(self, "_agent_id", 1)
                         if kind == "think":
+                            full_think += txt
                             if self.show_thoughts:
                                 emit_event("stream_chunk", {"agent_id": aid_tag, "chunk_kind": "think", "text": txt}, store_history=False)
                             if stream_print and self.show_thoughts:
@@ -882,9 +955,25 @@ class DeepSeekBot:
 
             _mark_ds_finished(MIN_MSG_INTERVAL_SEC)
 
+            self.last_think = full_think
+
             if invalid_token:
                 if attempt < 2:
-                    safe_print(f"\n[Token:{self.account_id}] Token expired (error 40003/401). Trying to refresh via browser (attempt {attempt + 1}/3)...")
+                    safe_print(f"\n[Token:{self.account_id}] Token expired (error 40003/401). Trying silent refresh (attempt {attempt + 1}/3)...")
+                    new_tok = ""
+                    try:
+                        new_tok = _refresh_tok_silent(
+                            cookies_file=self.cookies_file,
+                            profile_dir=self.profile_dir,
+                            old_token=self.token,
+                        ) or ""
+                    except Exception as _e:
+                        safe_print(f"[Token:{self.account_id}] Silent refresh error: {_e}")
+                    if new_tok:
+                        self.set_token(new_tok)
+                        safe_print(f"[Token:{self.account_id}] Refreshed silently. Retrying request...")
+                        continue
+                    safe_print(f"[Token:{self.account_id}] Silent refresh failed. Falling back to browser login (interactive)...")
                     try:
                         new_tok = self.refresh_token_interactive(login_timeout=300)
                     except Exception as _e:
@@ -902,6 +991,9 @@ class DeepSeekBot:
                     return ""
                 continue
 
+            if rate_limited:
+                self.last_limit_hit = True
+                safe_print(f"[DeepSeek:{self.account_id}] Rate/usage limit reached on this account.")
             return full_response
 
         return ""
@@ -1522,6 +1614,10 @@ Available commands:
   /a1_account <id|nr>     - assign DeepSeek account to Agent 1
   /a2_account <id|nr>     - assign DeepSeek account to Agent 2
   /token, /token2         - refresh DeepSeek token via browser (A1 / A2 account)
+  /autotoken on|off|now|<sec> - auto-refresh token in background (default ON, every 300s)
+  /autoswitch on|off|reset   - auto-switch DeepSeek account on limit (default ON)
+  /autocontext <steps>       - save compact agent context every N steps (0=off)
+  (optional) set CAPSOLVER_API_KEY or TWOCAPTCHA_API_KEY to auto-solve hCaptcha on login
   /a1_engine <engine>     - A1 engine: deepseek | gemini | hydrogen
   /a2_engine <engine>     - A2 engine: deepseek | gemini | hydrogen (you can set BOTH to hydrogen!)
   /ws split | shared      - shared = common workspace (recommended) | split = separate
@@ -1603,6 +1699,16 @@ class AgentManager:
         self.inject_lock = threading.Lock()
         self.inject_queue = {1: [], 2: []}
         self.launch_lock = threading.Lock()
+        # --- Auto token refresh (periodic, silent, headless) ---
+        self.auto_refresh_enabled = True
+        self.auto_refresh_interval = 300.0  # seconds
+        self._auto_refresh_stop = threading.Event()
+        self._auto_refresh_thread = None
+        self._auto_refresh_state = {}  # account_id -> last known status string
+        self._auto_refresh_lock = threading.Lock()
+        # --- Auto account switch (when a DeepSeek account hits its limit) ---
+        self.auto_switch_enabled = True
+        self._exhausted_accounts = set()  # account ids known to be limited
 
     def queue_user_message(self, agent_id: int, text: str) -> bool:
         """Queue a user message to inject into the running agent at its next step."""
@@ -1771,9 +1877,19 @@ class AgentManager:
 
             snap = board.snapshot(work_dir) if board is not None else ""
             inbox = board.pop_inbox(agent_id) if board is not None else []
+            prev_ctx = _read_agent_ctx(work_dir, agent_id)
+            ctx_block = ""
+            if prev_ctx:
+                ctx_block = (
+                    "\n\n[RESUMED CONTEXT - saved by you in an earlier session/account]:\n"
+                    + prev_ctx
+                    + "\n[END RESUMED CONTEXT]\n"
+                    "Continue from this state (do not repeat finished work). "
+                    "If something is outdated, fix the context file on the next checkpoint."
+                )
 
             effective_prompt = build_effective_prompt(
-                f"[USER REQUEST]:\n{task_text}",
+                f"[USER REQUEST]:\n{task_text}{ctx_block}",
                 include_base_sys=include_base,
                 team_rules_block=team_rules,
                 team_role_header=role_hdr,
@@ -1854,6 +1970,43 @@ class AgentManager:
                     finish_reason = "Stopped (/stop)"
                     break
 
+                # Auto-switch to next DeepSeek account when this one hit its limit
+                if getattr(bot, "last_limit_hit", False) and self.engines[agent_id] == "deepseek":
+                    if self.try_switch_account(agent_id):
+                        bot = self.get_bot(agent_id)
+                        # Retry this step with the new account (context file preserves state)
+                        new_snap = board.snapshot(work_dir) if board is not None else ""
+                        new_inbox = board.pop_inbox(agent_id) if board is not None else []
+                        _sw_ctx = _read_agent_ctx(work_dir, agent_id)
+                        _sw_msg = (
+                            "[SYSTEM - ACCOUNT SWITCH]: Previous DeepSeek account hit its limit. "
+                            "You are now on a different account. Here is the saved context file "
+                            f"`{AGENT_CONTEXT_FILENAME.format(aid=agent_id)}` from the previous account - "
+                            "continue from this state without losing work:"
+                        )
+                        if _sw_ctx:
+                            _sw_msg += "\n\n" + _sw_ctx + "\n[END SAVED CONTEXT]"
+                        else:
+                            _sw_msg += (
+                                "\n\n(no context file found yet - re-read the workspace and continue; "
+                                "a context checkpoint will be written at the next multiple of "
+                                f"{AGENT_CONTEXT_INTERVAL} steps)"
+                            )
+                        # New account = fresh DeepSeek session, so re-send the base system prompt
+                        effective_prompt = build_effective_prompt(
+                            _sw_msg + "\n\n" + effective_prompt,
+                            include_base_sys=True,
+                            board_snapshot=new_snap,
+                            inbox_msgs=new_inbox,
+                        )
+                        if not self._pause_before_next_message(agent_id, bot, prefix):
+                            finish_reason = "Stopped (/stop)"
+                            break
+                        continue
+                    else:
+                        finish_reason = "All accounts exhausted (rate limit)"
+                        break
+
                 if not response.strip():
                     consec_empty += 1
                     if consec_empty >= 5:
@@ -1899,6 +2052,7 @@ class AgentManager:
                     "step": step,
                     "engine": self.engines[agent_id],
                     "text": response,
+                    "think": getattr(bot, "last_think", "") or "",
                     "files": files,
                     "logs": logs,
                     "team_acts": team_acts,
@@ -2040,6 +2194,9 @@ class AgentManager:
                 next_msg = "\n\n".join(feedback)
                 imgs = new_imgs
 
+                if AGENT_CONTEXT_INTERVAL and step > 0 and (step % int(AGENT_CONTEXT_INTERVAL)) == 0:
+                    next_msg = next_msg + "\n\n" + _context_checkpoint_instruction(agent_id)
+
                 new_snap = board.snapshot(work_dir) if board is not None else ""
                 new_inbox = board.pop_inbox(agent_id) if board is not None else []
                 effective_prompt = build_effective_prompt(
@@ -2166,7 +2323,149 @@ class AgentManager:
             self.board.wake_events[2].set()
             print("\n[Interrupted both agents (Ctrl+C)]")
 
+    def _account_available(self, acc: dict) -> bool:
+        aid = acc.get("id")
+        if aid in self._exhausted_accounts:
+            return False
+        return True
+
+    def _next_available_account(self, current_idx: int):
+        """Returns (index, acc) of the next account not marked exhausted, or (None, None)."""
+        n = len(self.accounts)
+        for off in range(1, n):
+            idx = (current_idx + off) % n
+            acc = self.accounts[idx]
+            if self._account_available(acc):
+                return idx, acc
+        return None, None
+
+    def try_switch_account(self, agent_id: int) -> bool:
+        """Switches agent_id to the next non-exhausted DeepSeek account.
+
+        Returns True if switched, False if no accounts left.
+        """
+        if not self.auto_switch_enabled:
+            return False
+        cur_idx = self.account_idx.get(agent_id, 0)
+        cur_acc = self.accounts[cur_idx] if self.accounts else None
+        if cur_acc is not None:
+            self._exhausted_accounts.add(cur_acc.get("id"))
+            safe_print(f"[AutoSwitch] Account {cur_acc.get('id')} marked as exhausted.")
+        idx, acc = self._next_available_account(cur_idx)
+        if acc is None:
+            safe_print("[AutoSwitch] No more DeepSeek accounts available. All accounts are exhausted.")
+            return False
+        self.account_idx[agent_id] = idx
+        _nb = DeepSeekBot(account=acc)
+        _nb._agent_id = agent_id
+        self.bots["deepseek_%d" % agent_id] = _nb
+        self.first_turn[agent_id] = False  # keep context via .agent_context file
+        self.team_introduced[agent_id] = True
+        safe_print(f"[AutoSwitch] Agent {agent_id} switched to account {acc.get('id')} ({acc.get('label')}).")
+        return True
+
+    def reset_account_rotation(self):
+        self._exhausted_accounts.clear()
+
+    def _refresh_account_token(self, acc: dict, interactive: bool = False) -> str:
+        """Refreshes token for one DeepSeek account. Returns new token or ''."""
+        cookies_file = acc.get("cookies") or ""
+        profile_dir = acc.get("profile") or ""
+        old_tok = ""
+        try:
+            old_tok = _load_tok(cookies_file) or ""
+        except Exception:
+            old_tok = ""
+        new_tok = ""
+        if not interactive:
+            new_tok = _refresh_tok_silent(cookies_file=cookies_file, profile_dir=profile_dir,
+                                          old_token=old_tok) or ""
+        if not new_tok and interactive:
+            new_tok = _refresh_tok(interactive=True, login_timeout=300, headless=False,
+                                   cookies_file=cookies_file, profile_dir=profile_dir,
+                                   force_relogin=bool(old_tok), ignore_token=old_tok) or ""
+        if new_tok:
+            # Propagate to bots that use this account
+            for aid in (1, 2):
+                b = self.bots.get("deepseek_%d" % aid)
+                if b is not None and getattr(b, "account_id", None) == acc.get("id"):
+                    try:
+                        b.set_token(new_tok)
+                    except Exception:
+                        pass
+            if acc.get("id") == "acc1":
+                try:
+                    _update_token(new_tok)
+                except Exception:
+                    pass
+        return new_tok
+
+    def auto_refresh_tick(self, force: bool = False) -> dict:
+        """Checks all DeepSeek accounts; refreshes expired tokens silently.
+
+        Returns dict account_id -> status ('ok'|'refreshed'|'needs_login'|'error').
+        """
+        results = {}
+        for acc in self.accounts:
+            aid = acc.get("id")
+            cookies_file = acc.get("cookies") or ""
+            try:
+                with open(cookies_file, encoding="utf-8") as f:
+                    cfg = json.load(f) or {}
+            except Exception:
+                cfg = {}
+            tok = (cfg.get("token") or "").strip()
+            ck = cfg.get("cookies") or {}
+            ua = cfg.get("user_agent") or ""
+            valid = _check_tok(tok, cookies=ck, user_agent=ua) if tok else False
+            if valid is True and not force:
+                results[aid] = "ok"
+                continue
+            if valid is None:
+                results[aid] = "error"
+                continue
+            # Token expired (or forced) -> try silent refresh
+            new_tok = self._refresh_account_token(acc, interactive=False)
+            if new_tok:
+                results[aid] = "refreshed"
+                safe_print(f"[AutoToken:{aid}] Token refreshed silently (length: {len(new_tok)}).")
+            else:
+                results[aid] = "needs_login"
+                if self._auto_refresh_state.get(aid) != "needs_login":
+                    safe_print(f"[AutoToken:{aid}] Token expired and silent refresh failed. "
+                               f"Run /token{'2' if aid == 'acc2' else ''} to log in via browser.")
+        self._auto_refresh_state = dict(results)
+        return results
+
+    def _auto_refresh_loop(self):
+        # Small initial delay so the app finishes starting first
+        if self._auto_refresh_stop.wait(20.0):
+            return
+        while not self._auto_refresh_stop.is_set():
+            if self.auto_refresh_enabled:
+                try:
+                    self.auto_refresh_tick()
+                except Exception as e:
+                    safe_print(f"[AutoToken] Error: {e}")
+            if self._auto_refresh_stop.wait(max(30.0, float(self.auto_refresh_interval))):
+                return
+
+    def start_auto_refresh(self):
+        if self._auto_refresh_thread is not None and self._auto_refresh_thread.is_alive():
+            return
+        self._auto_refresh_stop.clear()
+        self._auto_refresh_thread = threading.Thread(
+            target=self._auto_refresh_loop, daemon=True, name="AutoTokenRefresh")
+        self._auto_refresh_thread.start()
+
+    def stop_auto_refresh(self):
+        self._auto_refresh_stop.set()
+
     def close_all(self):
+        try:
+            self.stop_auto_refresh()
+        except Exception:
+            pass
         self.stop_events[1].set()
         self.stop_events[2].set()
         self.board.initial_ready.set()
@@ -2244,6 +2543,7 @@ def main():
         print("[System Prompt]: Active (from system.txt)")
 
     mgr = AgentManager()
+    mgr.start_auto_refresh()
     _accs = ", ".join("%s=%s" % (a["id"], a["label"]) for a in mgr.accounts)
     print(f"[Accounts] Available DeepSeek accounts: {_accs}")
     print(f"[Accounts] Agent 1 -> {mgr.get_account(1)['id']} | Agent 2 -> {mgr.get_account(2)['id']}")
@@ -2511,6 +2811,62 @@ def main():
                     print("[Agent 1] Switched to: DEEPSEEK")
                 except Exception as e:
                     print(f"[DeepSeek error]: {e}")
+                continue
+
+            elif low.startswith("/autoswitch"):
+                _, _, a_arg = raw_input.partition(" ")
+                a_arg = a_arg.strip().lower()
+                if a_arg == "on":
+                    mgr.auto_switch_enabled = True
+                    print("[AutoSwitch] ON")
+                elif a_arg == "off":
+                    mgr.auto_switch_enabled = False
+                    print("[AutoSwitch] OFF")
+                elif a_arg == "reset":
+                    mgr.reset_account_rotation()
+                    print("[AutoSwitch] Exhausted-account list cleared.")
+                else:
+                    _exh = ", ".join(sorted(mgr._exhausted_accounts)) or "(none)"
+                    print(f"[AutoSwitch] enabled={mgr.auto_switch_enabled}, exhausted={_exh}")
+                continue
+
+            elif low.startswith("/autocontext"):
+                _, _, a_arg = raw_input.partition(" ")
+                a_arg = a_arg.strip()
+                if not a_arg:
+                    print(f"[AutoContext] interval={AGENT_CONTEXT_INTERVAL} steps")
+                else:
+                    try:
+                        v = int(a_arg)
+                        AGENT_CONTEXT_INTERVAL = max(0, v)
+                        print(f"[AutoContext] interval set to {AGENT_CONTEXT_INTERVAL} steps")
+                    except ValueError:
+                        print("Usage: /autocontext <steps>  (0 = off)")
+                continue
+
+            elif low.startswith("/autotoken"):
+                _, _, a_arg = raw_input.partition(" ")
+                a_arg = a_arg.strip().lower()
+                if a_arg in ("on", "off"):
+                    mgr.auto_refresh_enabled = (a_arg == "on")
+                    print(f"[AutoToken] Background auto-refresh: {'ON' if mgr.auto_refresh_enabled else 'OFF'}")
+                elif a_arg == "now":
+                    print("[AutoToken] Checking tokens now...")
+                    res = mgr.auto_refresh_tick()
+                    for k, v in res.items():
+                        print(f"  {k}: {v}")
+                elif a_arg:
+                    try:
+                        iv = float(a_arg)
+                        if iv < 30:
+                            print("[AutoToken] Minimum interval is 30 seconds.")
+                            continue
+                        mgr.auto_refresh_interval = iv
+                        print(f"[AutoToken] Interval set to {int(iv)}s.")
+                    except ValueError:
+                        print("Usage: /autotoken on|off|now|<seconds>")
+                else:
+                    print(f"[AutoToken] enabled={mgr.auto_refresh_enabled}, interval={int(mgr.auto_refresh_interval)}s")
                 continue
 
             elif low in ("/token", "/refresh", "/token1") or low.startswith("/token ") or low.startswith("/refresh "):

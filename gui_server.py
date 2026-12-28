@@ -156,6 +156,7 @@ def build_state(mgr) -> dict:
                 "label": a["label"],
                 "cookies": os.path.basename(a["cookies"]),
                 "profile": os.path.basename(a["profile"]),
+                "exhausted": a["id"] in (getattr(mgr, "_exhausted_accounts", set()) or set()),
             }
             for a in mgr.accounts
         ],
@@ -169,6 +170,11 @@ def build_state(mgr) -> dict:
             "shared_dir": ra.SHARED_DIR,
             "split_dir_1": ra.SPLIT_DIR_1,
             "split_dir_2": ra.SPLIT_DIR_2,
+            "auto_refresh_enabled": bool(getattr(mgr, "auto_refresh_enabled", False)),
+            "auto_refresh_interval": float(getattr(mgr, "auto_refresh_interval", 0) or 0),
+            "auto_switch_enabled": bool(getattr(mgr, "auto_switch_enabled", False)),
+            "exhausted_accounts": sorted(getattr(mgr, "_exhausted_accounts", set()) or set()),
+            "agent_context_interval": int(ra.AGENT_CONTEXT_INTERVAL),
         },
         "stats": stats_copy,
         "capabilities": {
@@ -193,7 +199,7 @@ def _execute_slash_command(mgr, raw_input: str, pending_images: Optional[List[st
         ra.safe_print(msg)
 
     if low in ("/help", "/?"):
-        say("Commands: /team on|off, /dual <task> [|| <task2>], /a1 <task>, /a2 <task>, /msg <text>, /stop, /status, /accounts, /a1_account, /a2_account, /token, /token2, /a1_engine, /a2_engine, /ws shared|split, /hydrogen, /gemini, /deepseek, /models, /model, /think on|off, /show on|off, /search on|off, /timeout <sec>, /autovision <0-4>, /stats, /cacheclear, /chats, /open <n>, /open2 <n>, /new, /rename <t>, /del [n], /sys [text|clear], /file <path>, /img <path>")
+        say("Commands: /team on|off, /dual <task> [|| <task2>], /a1 <task>, /a2 <task>, /msg <text>, /stop, /status, /accounts, /a1_account, /a2_account, /token, /token2, /a1_engine, /a2_engine, /ws shared|split, /hydrogen, /gemini, /deepseek, /models, /model, /think on|off, /show on|off, /search on|off, /timeout <sec>, /autovision <0-4>, /autotoken on|off|now|<sec>, /autoswitch on|off|reset, /autocontext <steps>, /context [id], /stats, /cacheclear, /chats, /open <n>, /open2 <n>, /new, /rename <t>, /del [n], /sys [text|clear], /file <path>, /img <path>")
         return {"ok": True, "output": "\n".join(out_lines)}
 
     if low.startswith("/team"):
@@ -237,6 +243,7 @@ def _execute_slash_command(mgr, raw_input: str, pending_images: Optional[List[st
             mgr.start_background(2, task_part, pending_images=imgs)
             say(f"[Agent 2 ({mgr.engines[2]}) started in background]")
     elif low == "/accounts":
+        exh = getattr(mgr, "_exhausted_accounts", set()) or set()
         for i, a in enumerate(mgr.accounts, 1):
             used = []
             if mgr.account_idx[1] == i - 1:
@@ -244,7 +251,9 @@ def _execute_slash_command(mgr, raw_input: str, pending_images: Optional[List[st
             if mgr.account_idx[2] == i - 1:
                 used.append("A2")
             mark = f" [used by {'+'.join(used)}]" if used else ""
-            say(f"  {i}. {a['id']} ({a['label']}){mark}")
+            ex_mark = " [EXHAUSTED]" if a.get("id") in exh else ""
+            say(f"  {i}. {a['id']} ({a['label']}){mark}{ex_mark}")
+        say(f"[Accounts] total: {len(mgr.accounts)} | auto-switch: {'ON' if getattr(mgr, 'auto_switch_enabled', False) else 'OFF'} | exhausted: {len(exh)}")
     elif low.startswith("/a1_account") or low.startswith("/a2_account"):
         aid = 1 if low.startswith("/a1_account") else 2
         acc_arg = raw.partition(" ")[2].strip()
@@ -313,7 +322,9 @@ def _execute_slash_command(mgr, raw_input: str, pending_images: Optional[List[st
         def _bg_tok():
             ra.safe_print(f"[Token] Refreshing DeepSeek token via browser for {acc['id']} ({acc['label']})...")
             try:
-                nt = ra._refresh_tok(interactive=True, login_timeout=300, headless=False, cookies_file=acc["cookies"], profile_dir=acc["profile"])
+                _db = mgr.bots.get(f"deepseek_{aid}")
+                _old_tok = getattr(_db, "token", "") or ""
+                nt = ra._refresh_tok(interactive=True, login_timeout=300, headless=False, cookies_file=acc["cookies"], profile_dir=acc["profile"], force_relogin=bool(_old_tok), ignore_token=_old_tok)
             except Exception as exc:
                 ra.safe_print(f"[Token] Error: {exc}")
                 nt = ""
@@ -331,6 +342,67 @@ def _execute_slash_command(mgr, raw_input: str, pending_images: Optional[List[st
                 ra.emit_event("toast", {"level": "error", "title": f"Token refresh failed ({acc['id']})"})
         threading.Thread(target=_bg_tok, daemon=True).start()
         say(f"[Token] Browser token refresh started for {acc['id']} ({acc['label']})...")
+    elif low.startswith("/autotoken"):
+        a_arg = raw.partition(" ")[2].strip().lower()
+        if a_arg in ("on", "off"):
+            mgr.auto_refresh_enabled = (a_arg == "on")
+            say(f"[AutoToken] Background auto-refresh: {'ON' if mgr.auto_refresh_enabled else 'OFF'}")
+        elif a_arg == "now":
+            say("[AutoToken] Checking tokens now...")
+            def _bg_tick():
+                try:
+                    res = mgr.auto_refresh_tick()
+                    for k, v in res.items():
+                        ra.safe_print(f"[AutoToken] {k}: {v}")
+                except Exception as exc:
+                    ra.safe_print(f"[AutoToken] Error: {exc}")
+            threading.Thread(target=_bg_tick, daemon=True).start()
+        elif a_arg:
+            try:
+                iv = float(a_arg)
+                if iv < 30:
+                    return {"ok": False, "output": "Minimum interval is 30 seconds."}
+                mgr.auto_refresh_interval = iv
+                say(f"[AutoToken] Interval set to {int(iv)}s.")
+            except ValueError:
+                return {"ok": False, "output": "Usage: /autotoken on|off|now|<seconds>"}
+        else:
+            say(f"[AutoToken] enabled={mgr.auto_refresh_enabled}, interval={int(mgr.auto_refresh_interval)}s")
+    elif low.startswith("/autoswitch"):
+        a_arg = raw.partition(" ")[2].strip().lower()
+        if a_arg == "on":
+            mgr.auto_switch_enabled = True
+            say("[AutoSwitch] ON")
+        elif a_arg == "off":
+            mgr.auto_switch_enabled = False
+            say("[AutoSwitch] OFF")
+        elif a_arg == "reset":
+            mgr.reset_account_rotation()
+            say("[AutoSwitch] Exhausted-account list cleared.")
+        else:
+            exh = ", ".join(sorted(getattr(mgr, "_exhausted_accounts", set()) or set())) or "(none)"
+            say(f"[AutoSwitch] enabled={mgr.auto_switch_enabled}, exhausted={exh}")
+    elif low.startswith("/autocontext"):
+        a_arg = raw.partition(" ")[2].strip()
+        if not a_arg:
+            say(f"[AutoContext] interval={ra.AGENT_CONTEXT_INTERVAL} steps (max {ra.AGENT_CONTEXT_MAX_CHARS} chars)")
+        else:
+            try:
+                v = int(a_arg)
+                ra.AGENT_CONTEXT_INTERVAL = max(0, v)
+                say(f"[AutoContext] interval set to {ra.AGENT_CONTEXT_INTERVAL} steps")
+            except ValueError:
+                return {"ok": False, "output": "Usage: /autocontext <steps>  (0 = off)"}
+    elif low.startswith("/context"):
+        c_arg = raw.partition(" ")[2].strip()
+        aid = 2 if c_arg == "2" else 1
+        wd = mgr.get_work_dir(aid)
+        txt = ra._read_agent_ctx(wd, aid)
+        p = ra._agent_ctx_path(wd, aid)
+        if txt:
+            say(f"[Context A{aid}] {p}\n" + "-" * 40 + "\n" + txt)
+        else:
+            say(f"[Context A{aid}] (empty) - will be written every {ra.AGENT_CONTEXT_INTERVAL} steps at {p}")
     elif low.startswith("/timeout"):
         t_arg = raw.partition(" ")[2].strip()
         if not t_arg:
@@ -729,15 +801,18 @@ def create_app(mgr) -> FastAPI:
         def _worker():
             ra.safe_print(f"[Token] Refreshing DeepSeek token via browser for {acc['id']} ({acc['label']})...")
             try:
-                nt = ra._refresh_tok(interactive=True, login_timeout=300, headless=False, cookies_file=acc["cookies"], profile_dir=acc["profile"])
+                _db = mgr.bots.get(f"deepseek_{aid}")
+                _old_tok = getattr(_db, "token", "") or ""
+                nt = ra._refresh_tok(interactive=True, login_timeout=300, headless=False, cookies_file=acc["cookies"], profile_dir=acc["profile"], force_relogin=bool(_old_tok), ignore_token=_old_tok)
             except Exception as exc:
                 ra.safe_print(f"[Token] Refresh error: {exc}")
                 nt = ""
             if nt:
-                if mgr.engines[aid] == "deepseek":
-                    b = mgr.peek_bot(aid)
-                    if b is not None and getattr(b, "account_id", None) == acc["id"]:
-                        b.set_token(nt)
+                for k_aid in (1, 2):
+                    if mgr.get_account(k_aid)["id"] == acc["id"]:
+                        db = mgr.bots.get(f"deepseek_{k_aid}")
+                        if db is not None:
+                            db.set_token(nt)
                 if aid == 1 and acc["id"] == "acc1":
                     ra._update_token(nt)
                 ra.safe_print(f"[Token] Saved for {acc['id']} (length: {len(nt)}).")
@@ -749,6 +824,49 @@ def create_app(mgr) -> FastAPI:
 
         threading.Thread(target=_worker, daemon=True, name=f"TokenRefresh-{aid}").start()
         return {"ok": True, "message": f"Browser login opened for {acc['id']}"}
+
+    @app.post("/api/context")
+    def api_context(body: dict):
+        try:
+            if "steps" in body:
+                ra.AGENT_CONTEXT_INTERVAL = max(0, int(body["steps"]))
+            _sync_push()
+            return {"ok": True, "state": build_state(mgr)}
+        except Exception as e:
+            raise HTTPException(status_code=400, detail=str(e))
+
+    @app.post("/api/autoswitch")
+    def api_autoswitch(body: dict):
+        try:
+            if "enabled" in body:
+                mgr.auto_switch_enabled = bool(body["enabled"])
+            if body.get("reset"):
+                mgr.reset_account_rotation()
+            _sync_push()
+            return {"ok": True, "state": build_state(mgr)}
+        except Exception as e:
+            raise HTTPException(status_code=400, detail=str(e))
+
+    @app.post("/api/autotoken")
+    def api_autotoken(body: dict):
+        try:
+            if "enabled" in body:
+                mgr.auto_refresh_enabled = bool(body["enabled"])
+            if "interval" in body:
+                mgr.auto_refresh_interval = max(30.0, float(body["interval"]))
+            if body.get("now"):
+                def _tick():
+                    try:
+                        res = mgr.auto_refresh_tick()
+                        ra.safe_print(f"[AutoToken] {res}")
+                    except Exception as exc:
+                        ra.safe_print(f"[AutoToken] Error: {exc}")
+                    _sync_push()
+                threading.Thread(target=_tick, daemon=True).start()
+            _sync_push()
+            return {"ok": True, "state": build_state(mgr)}
+        except Exception as e:
+            raise HTTPException(status_code=400, detail=str(e))
 
     @app.post("/api/settings")
     def api_settings(body: dict):
